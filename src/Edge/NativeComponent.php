@@ -145,6 +145,22 @@ abstract class NativeComponent
     /** @var array<string, bool> "class::method" → whether the method carries #[Renderless] */
     private static array $nativeRenderlessMethods = [];
 
+    /**
+     * In development, the one method that asked for this screen's next
+     * frame, as "class::method", or an empty string after something
+     * else asked. Null before one asks, see hintRenderedFrame().
+     */
+    private ?string $nativeFrameAskedBy = null;
+
+    /** The fingerprint of the frame this screen rendered last, in development, whether it went out or not. */
+    private ?string $nativeRenderedFrame = null;
+
+    /** Whether the hint for renders that change nothing runs, from app.debug, which is read once per process. */
+    private static ?bool $nativeHintsRenders = null;
+
+    /** @var array<string, int|false> "class::method" → its renders of the frame on screen in a row, false once it changed one or was hinted at */
+    private static array $nativeRendersForNothing = [];
+
     /** @var list<object> Events that PHP fired with event(), waiting for the next turn of this screen's loop. */
     private array $nativeEventInbox = [];
 
@@ -255,6 +271,9 @@ abstract class NativeComponent
     /** Heartbeat period — every Nth publish, drop the hash store so the
      *  next frame re-validates the whole tree. ~2s at 60fps publish rate. */
     private const NPHP_FORCE_FULL_FRAME_EVERY = 120;
+
+    /** How often one method renders the frame on screen before the development hint names it. */
+    private const NATIVE_HINT_AFTER = 30;
 
     /**
      * Fingerprint of the last frame the runloop published (see
@@ -462,6 +481,13 @@ abstract class NativeComponent
      */
     private function publishRenderedFrame(array $tree, ?string $fingerprint): bool
     {
+        // Both loops and the test harness publish here, so the hint sees
+        // every frame any of them renders. Out of development, all it
+        // costs is the read of one boolean that is stored already.
+        if (self::$nativeHintsRenders ??= (bool) config('app.debug', false)) {
+            $this->hintRenderedFrame($fingerprint);
+        }
+
         // Read before publishing: a frame the extension refuses bumps the
         // epoch, so the next one goes out even if it is the same.
         $epoch = nativephp_force_full_frame_epoch();
@@ -5552,7 +5578,7 @@ abstract class NativeComponent
         // Extensions run inside __runHandler() too, so a ValidationException
         // from a method body an extension runs itself reaches ValidatesInput
         // the same way as one from callAction().
-        return $this->__runHandler($next, self::isRenderless($this, $method));
+        return $this->__runHandler($next, self::isRenderless($this, $method), $method);
     }
 
     /**
@@ -5827,8 +5853,12 @@ abstract class NativeComponent
      *           component without the trait, is marked so that a
      *           component further out with the trait (a child whose
      *           emit() ran this listener) lets it reach the overlay.
+     *
+     *           runAction() names the method it runs, for the hint on
+     *           renders that change nothing. A closure is unnamed,
+     *           so a turn which runs one has no method to name.
      */
-    public function __runHandler(\Closure $handler, bool $renderless = false): mixed
+    public function __runHandler(\Closure $handler, bool $renderless = false, string $method = ''): mixed
     {
         // Each handler starts out with its own answer, from #[Renderless].
         // Nested ones keep theirs, which the screen hears as each ends,
@@ -5853,7 +5883,7 @@ abstract class NativeComponent
             throw $exception;
         } finally {
             $this->nativeSkipsRender = $outer;
-            $skips ? $this->noteRenderless() : $this->askForFrame();
+            $skips ? $this->noteRenderless() : $this->askForFrame($method);
         }
     }
 
@@ -5909,9 +5939,63 @@ abstract class NativeComponent
     }
 
     /** Ask for this screen's next frame, for a handler, a timer or an extension. */
-    private function askForFrame(): void
+    private function askForFrame(string $method = ''): void
     {
-        $this->rootScreen()->nativeKeepsFrame = false;
+        $screen = $this->rootScreen();
+        $screen->nativeKeepsFrame = false;
+
+        // In development, the screen notes which method asked for the frame.
+        // A second method, or anything that has no name, such as a timer,
+        // leaves the frame with no method to name, so it gets no hint.
+        if (self::$nativeHintsRenders ??= (bool) config('app.debug', false)) {
+            $asker = $method === '' ? '' : static::class.'::'.$method;
+            $screen->nativeFrameAskedBy = ($screen->nativeFrameAskedBy ?? $asker) === $asker ? $asker : '';
+        }
+    }
+
+    /**
+     * In development, log once for a method that keeps rendering the frame
+     * on screen, when it alone asked for each of those frames and never
+     * changed the frame at any point since this PHP process started.
+     *
+     * It compares the fingerprint memoizedToArray() built already with
+     * the one of the last frame this screen rendered, so each frame
+     * sent again in full, or one held back, counts all the same.
+     */
+    private function hintRenderedFrame(?string $fingerprint): void
+    {
+        $method = $this->nativeFrameAskedBy;
+        $last = $this->nativeRenderedFrame;
+
+        $this->nativeFrameAskedBy = null;
+        $this->nativeRenderedFrame = $fingerprint;
+
+        if ($method === null || $method === '' || $fingerprint === null || $last === null) {
+            return;
+        }
+
+        $renders = self::$nativeRendersForNothing[$method] ?? 0;
+
+        if ($renders === false) {
+            return;
+        }
+
+        // A method that changed the frame once is never named, and one that
+        // reaches the count is named only once, so both end up at false.
+        // A method has an entry only when it asked for a frame alone.
+        $renders = $fingerprint === $last ? $renders + 1 : false;
+        self::$nativeRendersForNothing[$method] = $renders === self::NATIVE_HINT_AFTER ? false : $renders;
+
+        if ($renders === self::NATIVE_HINT_AFTER) {
+            [$class, $name] = explode('::', $method, 2);
+
+            Log::info(sprintf(
+                "%s::%s() rendered %d times without changing the frame.\n"
+                ."If it never changes what the view shows, mark it #[Renderless].\n"
+                ."If it only sometimes does, call \$this->skipRender() when it doesn't.",
+                class_basename($class), $name, self::NATIVE_HINT_AFTER,
+            ));
+        }
     }
 
     /**

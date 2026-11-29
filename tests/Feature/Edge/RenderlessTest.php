@@ -1,5 +1,7 @@
 <?php
 
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 use Native\Mobile\Attributes\On;
 use Native\Mobile\Attributes\Poll;
@@ -26,6 +28,8 @@ class RenderlessScreen extends NativeComponent
 
     public bool $skips = true;
 
+    public bool $changes = false;
+
     public int $renders = 0;
 
     public function render(): Element
@@ -39,6 +43,7 @@ class RenderlessScreen extends NativeComponent
             Text::make('Decide')->onPress('decide'),
             Text::make('Check')->onPress('check'),
             Text::make('Refresh')->onPress('refresh'),
+            Text::make('Other')->onPress('other'),
         );
     }
 
@@ -63,8 +68,16 @@ class RenderlessScreen extends NativeComponent
         throw ValidationException::withMessages(['name' => 'A name is required.']);
     }
 
-    /** Changes nothing the view shows, and is not renderless. */
-    public function refresh(): void {}
+    /** Changes nothing the view shows, and is not renderless: what the hint is for. */
+    public function refresh(): void
+    {
+        if ($this->changes) {
+            $this->changes = false;
+            $this->count++;
+        }
+    }
+
+    public function other(): void {}
 
     #[Poll(500)]
     #[Renderless]
@@ -78,6 +91,21 @@ class RenderlessScreen extends NativeComponent
 /** RenderlessScreen with a poll on its class, which draws it again beside the renderless read(). */
 #[Poll(500)]
 class RenderlessClockScreen extends RenderlessScreen {}
+
+/** RenderlessScreen with a poll that changes nothing and is not renderless, as the hint looks for. */
+class RenderlessTickScreen extends RenderlessScreen
+{
+    #[Poll(500)]
+    public function tick(): void {}
+}
+
+/** RenderlessTickScreen with a poll on its class, which asks for each frame beside tick(). */
+#[Poll(500)]
+class RenderlessTickClockScreen extends RenderlessTickScreen {}
+
+const RENDERLESS_HINT_FOR_REFRESH = "RenderlessScreen::refresh() rendered 30 times without changing the frame.\n"
+    ."If it never changes what the view shows, mark it #[Renderless].\n"
+    ."If it only sometimes does, call \$this->skipRender() when it doesn't.";
 
 function renderlessTap(string $method): array
 {
@@ -128,7 +156,28 @@ function makeRenderlessPollsDue(NativeComponent $screen): void
     $polls->setValue($screen, array_map(fn (array $poll) => [...$poll, 'next' => 0.0], $polls->getValue($screen)));
 }
 
+/** Forget whether the hint runs, and what it counted, as a new PHP process would. */
+function forgetRenderlessHints(): void
+{
+    (new ReflectionProperty(NativeComponent::class, 'nativeHintsRenders'))->setValue(null, null);
+    (new ReflectionProperty(NativeComponent::class, 'nativeRendersForNothing'))->setValue(null, []);
+}
+
+beforeEach(function () {
+    config(['app.debug' => true, 'logging.default' => 'null']);
+    forgetRenderlessHints();
+
+    $this->hints = [];
+
+    Log::listen(function (MessageLogged $logged) {
+        if (str_contains($logged->message, 'without changing the frame')) {
+            $this->hints[] = $logged;
+        }
+    });
+});
+
 afterEach(function () {
+    forgetRenderlessHints();
     putenv('JUMP_BRIDGE_PORT');
     FakeBridge::disable();
 });
@@ -225,4 +274,74 @@ it('draws every frame under Jump, which sends them all', function () {
     Native::test(RenderlessScreen::class)
         ->tap('Ping')
         ->assertRenderCount(2);
+});
+
+// ── The development hint ────────────────────────────
+
+it('names a method once, at info, after it rendered the frame on screen 30 times', function (string $loop) {
+    runRenderlessLoop(new RenderlessScreen, $loop, array_fill(0, 60, renderlessTap('refresh')));
+
+    expect($this->hints)->toHaveCount(1)
+        ->and($this->hints[0]->level)->toBe('info')
+        ->and($this->hints[0]->message)->toBe(RENDERLESS_HINT_FOR_REFRESH);
+})->with($loops);
+
+it('never names a method that changed the frame once', function () {
+    $screen = new RenderlessScreen;
+
+    runRenderlessLoop($screen, 'runLoop', [
+        ...array_fill(0, 20, renderlessTap('refresh')),
+        fn () => $screen->changes = true,
+        ...array_fill(0, 40, renderlessTap('refresh')),
+    ]);
+
+    expect($this->hints)->toBe([]);
+});
+
+it('names a #[Poll] method, and no method for frames that a poll on the class asked for as well', function () {
+    $tick = new RenderlessTickScreen;
+    $clock = new RenderlessTickClockScreen;
+
+    runRenderlessLoop($tick, 'runLoop', array_fill(0, 30, fn () => makeRenderlessPollsDue($tick)));
+    $named = array_map(fn (MessageLogged $logged) => strtok($logged->message, ' '), $this->hints);
+
+    runRenderlessLoop($clock, 'runLoop', array_fill(0, 40, fn () => makeRenderlessPollsDue($clock)));
+
+    expect($named)->toBe(['RenderlessTickScreen::tick()'])
+        ->and($clock->renders)->toBe(41)
+        ->and($this->hints)->toHaveCount(1);
+});
+
+it('names no method for frames that two handlers asked for', function () {
+    $screen = Native::test(RenderlessScreen::class);
+
+    // A task or a native callback runs as a closure, as this one does.
+    foreach (range(1, 40) as $turn) {
+        $screen->instance()->__runHandler(fn () => null);
+        $screen->call('refresh');
+    }
+
+    expect($this->hints)->toBe([]);
+});
+
+it('names nothing when app.debug is off', function () {
+    config(['app.debug' => false]);
+    forgetRenderlessHints();
+
+    runRenderlessLoop(new RenderlessScreen, 'runLoop', array_fill(0, 40, renderlessTap('refresh')));
+
+    expect($this->hints)->toBe([]);
+});
+
+it('names the method under Jump as well, where every frame is sent', function () {
+    putenv('JUMP_BRIDGE_PORT=3002');
+
+    $screen = Native::test(RenderlessScreen::class);
+
+    foreach (range(1, 30) as $tap) {
+        $screen->tap('Refresh');
+    }
+
+    expect($this->hints)->toHaveCount(1)
+        ->and($this->hints[0]->message)->toBe(RENDERLESS_HINT_FOR_REFRESH);
 });

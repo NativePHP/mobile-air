@@ -24,6 +24,10 @@ use Attribute;
  * A method that decides as it runs calls `$this->skipRender()` instead.
  * Under Jump, the screen renders anyway, as PHP cannot see the phone
  * drop its tree there, so a frame is kept in a device build only.
+ *
+ * With app.debug on, a method that keeps rendering the frame on screen
+ * is named once in Laravel's log at info, after 30 such renders, so
+ * that a developer need not spot a missing attribute themselves.
  */
 #[Attribute(Attribute::TARGET_METHOD)]
 class Renderless {}
