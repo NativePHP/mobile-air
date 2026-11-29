@@ -21,6 +21,7 @@ use Native\Mobile\Attributes\Memo;
 use Native\Mobile\Attributes\On;
 use Native\Mobile\Attributes\OnNative;
 use Native\Mobile\Attributes\Poll;
+use Native\Mobile\Attributes\Renderless;
 use Native\Mobile\Browser;
 use Native\Mobile\Edge\Contracts\RunloopExtension;
 use Native\Mobile\Edge\Elements\ActivityIndicator;
@@ -126,6 +127,23 @@ abstract class NativeComponent
 
     /** Whether the last native event ran nothing here, so no render has to follow: no #[On] filter matched it or it only woke the loop for an event of another lane, and no Laravel listener ran for it. */
     private bool $nativeEventUnheard = false;
+
+    /**
+     * Whether the running handler of this component skips its render,
+     * from #[Renderless] or skipRender(), or null while none runs,
+     * so skipRender() outside of a handler does nothing at all.
+     */
+    private ?bool $nativeSkipsRender = null;
+
+    /**
+     * Whether this screen keeps its frame, by what ran since its last one.
+     * Null while nothing ran, true while all of it needed no frame, and
+     * false once a handler, a timer or an extension asked to render.
+     */
+    private ?bool $nativeKeepsFrame = null;
+
+    /** @var array<string, bool> "class::method" → whether the method carries #[Renderless] */
+    private static array $nativeRenderlessMethods = [];
 
     /** @var list<object> Events that PHP fired with event(), waiting for the next turn of this screen's loop. */
     private array $nativeEventInbox = [];
@@ -448,10 +466,7 @@ abstract class NativeComponent
         // epoch, so the next one goes out even if it is the same.
         $epoch = nativephp_force_full_frame_epoch();
 
-        if ($fingerprint !== null
-            && $fingerprint === $this->publishedFrame
-            && $epoch === $this->publishedFrameEpoch
-            && ! System::runningInJump()) {
+        if ($this->nativeSideHolds($fingerprint, $epoch)) {
             return false;
         }
 
@@ -461,6 +476,19 @@ abstract class NativeComponent
         $this->publishedFrameEpoch = $epoch;
 
         return true;
+    }
+
+    /**
+     * Whether the native side still holds this frame: the last frame this
+     * screen published, with no reset since. Not under Jump, where PHP
+     * can't see. publishRenderedFrame() and keepsNativeFrame() ask.
+     */
+    private function nativeSideHolds(?string $fingerprint, int $epoch): bool
+    {
+        return $fingerprint !== null
+            && $fingerprint === $this->publishedFrame
+            && $epoch === $this->publishedFrameEpoch
+            && ! System::runningInJump();
     }
 
     /**
@@ -2012,6 +2040,10 @@ abstract class NativeComponent
             $this->flushDispatchedEvents();
         });
 
+        if ($repaint) {
+            $this->askForFrame();
+        }
+
         return $repaint;
     }
 
@@ -2038,6 +2070,11 @@ abstract class NativeComponent
 
                 if ($def['method'] !== null && method_exists($this, $def['method'])) {
                     $this->runAction($def['method'], [], ActionSource::Poll);
+                } elseif ($def['method'] === null) {
+                    // A poll on the class runs no handler, and is only
+                    // there to draw the screen again. It asks for a
+                    // frame, which a renderless poll might skip.
+                    $this->askForFrame();
                 }
             }
         }
@@ -2045,6 +2082,7 @@ abstract class NativeComponent
         foreach ($this->bladePollDeadlines as $ms => $next) {
             if ($now >= $next) {
                 $this->bladePollDeadlines[$ms] = $now + $ms;
+                $this->askForFrame();
             }
         }
 
@@ -2278,6 +2316,8 @@ abstract class NativeComponent
         // the URI (with route params) and pushes the target screen, exactly like
         // an in-app @tap navigate.
         if ($eventName === '__deeplink') {
+            $this->noteNativeEvent(answered: false);
+
             $uri = is_array($payload) ? ($payload['uri'] ?? null) : null;
             $url = is_array($payload) ? ($payload['url'] ?? null) : null;
 
@@ -2319,6 +2359,8 @@ abstract class NativeComponent
         // of the loop paints whatever the extension changed.
         foreach (self::$nativeExtensions as $extension) {
             if ($extension->handleNativeEvent($eventName, $payload)) {
+                $this->noteNativeEvent(answered: false);
+
                 return;
             }
         }
@@ -2328,6 +2370,7 @@ abstract class NativeComponent
         // It is fired here as if this lane had fired it to begin with.
         if ($eventName === GlobalEventTransport::EVENT_NAME) {
             $this->fireEventOfAnotherLane($payload);
+            $this->noteNativeEvent(answered: false);
 
             return;
         }
@@ -2338,6 +2381,7 @@ abstract class NativeComponent
         $asyncClass = str_starts_with($eventName, 'native:') ? substr($eventName, 7) : $eventName;
         if ($asyncClass === AsyncTaskFinished::class || $asyncClass === AsyncTaskFailed::class) {
             $this->handleAsyncCompletion($asyncClass, is_array($payload) ? $payload : []);
+            $this->noteNativeEvent(answered: false);
 
             return;
         }
@@ -2372,6 +2416,26 @@ abstract class NativeComponent
         $this->nativeEventUnheard = $listening
             && ! $methodsRan && ! $callbackFired && ! $closuresRan && ! $laravelHeard
             && $this->nativePendingComponentEvents === [];
+
+        $this->noteNativeEvent(answered: ! $laravelHeard && ($methodsRan || $callbackFired || $closuresRan));
+    }
+
+    /**
+     * Note in the turn what a native event needs, once all that heard it ran.
+     * One that went unheard keeps the frame, as a renderless handler does.
+     * Any other event asks for a frame unless its handlers answered it.
+     *
+     * The handlers of the screen answer for an event, as each notes what
+     * it needs. A host, an extension or a Laravel listener that heard
+     * it may change what the screen shows, as may an event itself.
+     */
+    private function noteNativeEvent(bool $answered): void
+    {
+        if ($this->nativeEventUnheard) {
+            $this->noteRenderless();
+        } elseif (! $answered) {
+            $this->askForFrame();
+        }
     }
 
     /**
@@ -3396,6 +3460,11 @@ abstract class NativeComponent
                 fn () => $this->flushDispatchedEvents(),
             );
 
+            // A turn whose handlers were all renderless keeps the frame on
+            // screen. Asking settles the turn, so it is asked each turn
+            // and before anything resets what that frame still uses.
+            $skipRender = $this->keepsNativeFrame() || $skipRender;
+
             // A native event that went unheard leaves the frame on screen
             // as it is. Its callback ids and computed values are still
             // in use, so both remain until the next frame is drawn.
@@ -3648,6 +3717,11 @@ abstract class NativeComponent
                 'flushDispatchedEvents()',
                 fn () => $this->flushDispatchedEvents(),
             );
+
+            // A turn whose handlers were all renderless keeps the frame on
+            // screen. Asking settles the turn, so it is asked each turn
+            // and before anything resets what that frame still uses.
+            $skipRender = $this->keepsNativeFrame() || $skipRender;
 
             // A native event that went unheard leaves the frame on screen
             // as it is. Its callback ids and computed values are still
@@ -5478,7 +5552,7 @@ abstract class NativeComponent
         // Extensions run inside __runHandler() too, so a ValidationException
         // from a method body an extension runs itself reaches ValidatesInput
         // the same way as one from callAction().
-        return $this->__runHandler($next);
+        return $this->__runHandler($next, self::isRenderless($this, $method));
     }
 
     /**
@@ -5537,7 +5611,8 @@ abstract class NativeComponent
             }
 
             [$component, $handler] = $claims[0];
-            $handler(...$this->uiEventArgs($event));
+            $arguments = $this->uiEventArgs($event);
+            $component->__runHandler(fn () => $handler(...$arguments));
             $component->flushDispatchedEvents();
 
             return;
@@ -5753,20 +5828,107 @@ abstract class NativeComponent
      *           component further out with the trait (a child whose
      *           emit() ran this listener) lets it reach the overlay.
      */
-    public function __runHandler(\Closure $handler): mixed
+    public function __runHandler(\Closure $handler, bool $renderless = false): mixed
     {
+        // Each handler starts out with its own answer, from #[Renderless].
+        // Nested ones keep theirs, which the screen hears as each ends,
+        // and one that throws, or keeps failed validation, asks too.
+        $outer = $this->nativeSkipsRender;
+        $this->nativeSkipsRender = $renderless;
+        $skips = false;
+
         try {
-            return $handler();
+            $result = $handler();
+            $skips = $this->nativeSkipsRender;
+
+            return $result;
         } catch (ValidationException $exception) {
+            if (! self::validationLeftUnkept($exception) && $this->keepValidationErrors($exception)) {
+                return null;
+            }
+
             self::$nativeUnkeptValidation ??= new \WeakMap;
             self::$nativeUnkeptValidation[$exception] = true;
 
             throw $exception;
+        } finally {
+            $this->nativeSkipsRender = $outer;
+            $skips ? $this->noteRenderless() : $this->askForFrame();
         }
     }
 
-    /** @internal Whether a ValidationException left a handler of a component without ValidatesInput. */
-    protected static function validationLeftUnkept(ValidationException $exception): bool
+    /**
+     * Keep the errors of a failed validation that a handler threw, and say
+     * whether this component kept them. ValidatesInput puts them in its
+     * bag, for its view to show. Without it, they reach the overlay.
+     *
+     * @internal
+     */
+    protected function keepValidationErrors(ValidationException $exception): bool
+    {
+        return false;
+    }
+
+    /**
+     * Keep the frame on screen after the handler that runs now, as the
+     * #[Renderless] attribute does, for a method that decides as it
+     * runs. Outside a handler, such as mount(), it does nothing.
+     */
+    public function skipRender(): void
+    {
+        if ($this->nativeSkipsRender !== null) {
+            $this->nativeSkipsRender = true;
+        }
+    }
+
+    /**
+     * Whether this screen keeps the frame it shows, as all that ran since its
+     * last frame was renderless, and nothing else asked for a frame. It is
+     * what the loops and the test harness ask first. Asking settles it.
+     *
+     * Only while the native side still holds the last frame that this
+     * screen published, so not after a reset, a full frame request
+     * or an overlay, nor ever under Jump, as it sends them all.
+     */
+    private function keepsNativeFrame(): bool
+    {
+        $keeps = $this->nativeKeepsFrame === true
+            && $this->nativePendingComponentEvents === []
+            && ! $this->nativeHasError
+            && $this->nativeSideHolds($this->publishedFrame, nativephp_force_full_frame_epoch());
+
+        $this->nativeKeepsFrame = null;
+
+        return $keeps;
+    }
+
+    /** Note in this screen's turn that something ran which needs no frame. What asks for one wins. */
+    private function noteRenderless(): void
+    {
+        $this->rootScreen()->nativeKeepsFrame ??= true;
+    }
+
+    /** Ask for this screen's next frame, for a handler, a timer or an extension. */
+    private function askForFrame(): void
+    {
+        $this->rootScreen()->nativeKeepsFrame = false;
+    }
+
+    /**
+     * Whether a method carries #[Renderless], read once per method
+     * of its class, by instance as the other attributes are, so
+     * an alias of the attribute, or a subclass, is seen too.
+     */
+    private static function isRenderless(object $component, string $method): bool
+    {
+        $key = $component::class.'::'.$method;
+
+        return self::$nativeRenderlessMethods[$key] ??= method_exists($component, $method)
+            && (new \ReflectionMethod($component, $method))->getAttributes(Renderless::class, \ReflectionAttribute::IS_INSTANCEOF) !== [];
+    }
+
+    /** Whether a ValidationException left a handler of a component that could not keep it. */
+    private static function validationLeftUnkept(ValidationException $exception): bool
     {
         return isset(self::$nativeUnkeptValidation[$exception]);
     }

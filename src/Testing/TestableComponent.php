@@ -664,7 +664,14 @@ class TestableComponent
             foreach ($this->pollDefinitions() as $def) {
                 if ($def['method'] !== null && method_exists($this, $def['method'])) {
                     $this->runAction($def['method'], [], ActionSource::Poll);
+                } elseif ($def['method'] === null) {
+                    $this->askForFrame();
                 }
+            }
+
+            // The native:poll timers came due as well, and they ask for a frame.
+            if ($this->bladePollDeadlines !== []) {
+                $this->askForFrame();
             }
         }));
 
@@ -1769,7 +1776,15 @@ class TestableComponent
                 break;
             }
 
-            if ($render || $heard) {
+            // A turn whose handlers were all renderless keeps its frame, as
+            // in the runloop. Asking settles the turn, so it is asked on
+            // every turn, even one that would not render in any case.
+            $keeps = $this->guard(fn () => $this->scoped(function () {
+                /** @var NativeComponent $this */
+                return $this->keepsNativeFrame();
+            }));
+
+            if (($render || $heard) && ! $keeps) {
                 $this->guard(fn () => $this->renderFrame());
             }
 
