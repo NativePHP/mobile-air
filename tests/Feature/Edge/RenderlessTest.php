@@ -149,18 +149,30 @@ function runRenderlessLoop(NativeComponent $screen, string $loop, array $script)
     return $bridge;
 }
 
+/** A private property of the screen class, read on whichever class in its chain declares it. */
+function renderlessProperty(string $name): ReflectionProperty
+{
+    $class = new ReflectionClass(NativeComponent::class);
+
+    while (! $class->hasProperty($name)) {
+        $class = $class->getParentClass();
+    }
+
+    return $class->getProperty($name);
+}
+
 /** Make every #[Poll] of the screen due, as though its interval had passed. */
 function makeRenderlessPollsDue(NativeComponent $screen): void
 {
-    $polls = new ReflectionProperty(NativeComponent::class, 'pollDefinitions');
+    $polls = renderlessProperty('pollDefinitions');
     $polls->setValue($screen, array_map(fn (array $poll) => [...$poll, 'next' => 0.0], $polls->getValue($screen)));
 }
 
 /** Forget whether the hint runs, and what it counted, as a new PHP process would. */
 function forgetRenderlessHints(): void
 {
-    (new ReflectionProperty(NativeComponent::class, 'nativeHintsRenders'))->setValue(null, null);
-    (new ReflectionProperty(NativeComponent::class, 'nativeRendersForNothing'))->setValue(null, []);
+    renderlessProperty('nativeHintsRenders')->setValue(null, null);
+    renderlessProperty('nativeRendersForNothing')->setValue(null, []);
 }
 
 beforeEach(function () {
