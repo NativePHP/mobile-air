@@ -6,7 +6,6 @@ use Illuminate\Validation\ValidationException;
 use Native\Mobile\Attributes\On;
 use Native\Mobile\Attributes\Poll;
 use Native\Mobile\Attributes\Renderless;
-use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\Concerns\ValidatesInput;
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\Elements\Column;
@@ -14,6 +13,7 @@ use Native\Mobile\Edge\Elements\Text;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
+use Tests\Fixtures\Edge\ScriptedEventBridge;
 
 /**
  * A screen with renderless handlers of each kind, beside handlers that
@@ -107,41 +107,15 @@ const RENDERLESS_HINT_FOR_REFRESH = "RenderlessScreen::refresh() rendered 30 tim
     ."If it never changes what the view shows, mark it #[Renderless].\n"
     ."If it only sometimes does, call \$this->skipRender() when it doesn't.";
 
-function renderlessTap(string $method): array
-{
-    return ['type' => 0, 'callback_id' => (new CallbackRegistry)->register($method)];
-}
-
 /**
  * Run a loop of the screen over these turns, then shut it down. A closure
  * in the script runs before an idle wake, so a test can make polls due.
  *
  * @param  list<array<string, mixed>|Closure|null>  $script
  */
-function runRenderlessLoop(NativeComponent $screen, string $loop, array $script): FakeBridge
+function runRenderlessLoop(NativeComponent $screen, string $loop, array $script): ScriptedEventBridge
 {
-    $bridge = new class($script) extends FakeBridge
-    {
-        public function __construct(private array $script) {}
-
-        public function elementWaitEvent(int $timeoutMs): ?array
-        {
-            if ($this->script === []) {
-                return ['type' => NativeComponent::EVENT_SHUTDOWN];
-            }
-
-            $next = array_shift($this->script);
-
-            if ($next instanceof Closure) {
-                $next();
-
-                return null;
-            }
-
-            return $next;
-        }
-    };
-
+    $bridge = new ScriptedEventBridge($script);
     app()->instance(FakeBridge::class, $bridge);
 
     $screen->{$loop}();
@@ -192,7 +166,7 @@ $loops = ['run()' => 'run', 'runLoop()' => 'runLoop'];
 it('keeps the frame after a renderless action, and draws one after an action that is not', function (string $loop) {
     $screen = new RenderlessScreen;
 
-    $bridge = runRenderlessLoop($screen, $loop, [renderlessTap('ping'), renderlessTap('ping'), renderlessTap('bump')]);
+    $bridge = runRenderlessLoop($screen, $loop, [tapEvent('ping'), tapEvent('ping'), tapEvent('bump')]);
 
     // The first frame, and the one after the bump.
     expect($screen->renders)->toBe(2)
@@ -204,30 +178,25 @@ it('keeps the frame after an action that calls skipRender(), and draws one when 
     $screen = new RenderlessScreen;
 
     runRenderlessLoop($screen, $loop, [
-        renderlessTap('decide'),
+        tapEvent('decide'),
         fn () => $screen->skips = false,
-        renderlessTap('decide'),
+        tapEvent('decide'),
     ]);
 
     // The first frame, the idle wake that changed $skips, and the second decide.
     expect($screen->renders)->toBe(3);
 })->with($loops);
 
-it('keeps the frame after a renderless #[Poll] method on an idle wake', function (string $loop) {
-    $screen = new RenderlessScreen;
+it('keeps the frame after a renderless #[Poll] method on an idle wake, unless a poll on the class comes due beside it', function (string $loop, string $class, int $renders) {
+    $screen = new $class;
 
     runRenderlessLoop($screen, $loop, [fn () => makeRenderlessPollsDue($screen)]);
 
-    expect($screen->renders)->toBe(1);
-})->with($loops);
-
-it('draws the frame of a poll on the class that comes due beside a renderless one', function (string $loop) {
-    $screen = new RenderlessClockScreen;
-
-    runRenderlessLoop($screen, $loop, [fn () => makeRenderlessPollsDue($screen)]);
-
-    expect($screen->renders)->toBe(2);
-})->with($loops);
+    expect($screen->renders)->toBe($renders);
+})->with($loops)->with([
+    'alone' => [RenderlessScreen::class, 1],
+    'beside a poll on the class' => [RenderlessClockScreen::class, 2],
+]);
 
 it('keeps the frame after a renderless #[On] handler of a native event', function (string $loop) {
     $screen = new RenderlessScreen;
@@ -242,7 +211,7 @@ it('keeps the frame after a renderless #[On] handler of a native event', functio
 it('draws the frame of a renderless action whose validation failed, so the error shows', function (string $loop) {
     $screen = new RenderlessScreen;
 
-    runRenderlessLoop($screen, $loop, [renderlessTap('check')]);
+    runRenderlessLoop($screen, $loop, [tapEvent('check')]);
 
     expect($screen->renders)->toBe(2)
         ->and($screen->getErrorBag()->has('name'))->toBeTrue();
@@ -282,7 +251,7 @@ it('draws every frame under Jump, which sends them all', function () {
 // ── The development hint ────────────────────────────
 
 it('names a method once, at info, after it rendered the frame on screen 30 times', function (string $loop) {
-    runRenderlessLoop(new RenderlessScreen, $loop, array_fill(0, 60, renderlessTap('refresh')));
+    runRenderlessLoop(new RenderlessScreen, $loop, array_fill(0, 60, tapEvent('refresh')));
 
     expect($this->hints)->toHaveCount(1)
         ->and($this->hints[0]->level)->toBe('info')
@@ -293,9 +262,9 @@ it('never names a method that changed the frame once', function () {
     $screen = new RenderlessScreen;
 
     runRenderlessLoop($screen, 'runLoop', [
-        ...array_fill(0, 20, renderlessTap('refresh')),
+        ...array_fill(0, 20, tapEvent('refresh')),
         fn () => $screen->changes = true,
-        ...array_fill(0, 40, renderlessTap('refresh')),
+        ...array_fill(0, 40, tapEvent('refresh')),
     ]);
 
     expect($this->hints)->toBe([]);
@@ -330,7 +299,7 @@ it('names no method for frames that two handlers asked for', function () {
 it('counts no frame for a turn that never published before the screen runs again', function () {
     $screen = new RenderlessScreen;
 
-    runRenderlessLoop($screen, 'runLoop', array_fill(0, 29, renderlessTap('refresh')));
+    runRenderlessLoop($screen, 'runLoop', array_fill(0, 29, tapEvent('refresh')));
 
     // A turn in which refresh() asks for a frame that is never published,
     // as when its render throws, and the router then shows the screen.
@@ -340,7 +309,7 @@ it('counts no frame for a turn that never published before the screen runs again
     runRenderlessLoop($screen, 'runLoop', []);
     $atStart = $this->hints;
 
-    runRenderlessLoop($screen, 'runLoop', [renderlessTap('refresh')]);
+    runRenderlessLoop($screen, 'runLoop', [tapEvent('refresh')]);
 
     expect($atStart)->toBe([])
         ->and($this->hints)->toHaveCount(1);
@@ -349,7 +318,7 @@ it('counts no frame for a turn that never published before the screen runs again
 it('names nothing when app.debug is off', function () {
     config(['app.debug' => false]);
 
-    runRenderlessLoop(new RenderlessScreen, 'runLoop', array_fill(0, 40, renderlessTap('refresh')));
+    runRenderlessLoop(new RenderlessScreen, 'runLoop', array_fill(0, 40, tapEvent('refresh')));
 
     expect($this->hints)->toBe([]);
 });

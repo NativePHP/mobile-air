@@ -7,7 +7,7 @@ use Native\Mobile\Testing\FakeBridge;
 
 class ScriptedEventBridge extends FakeBridge
 {
-    /** @param list<array|null> $events */
+    /** @param list<array|\Closure|null> $events A closure runs first, and its wait then wakes the loop with no event, as an idle wake. */
     public function __construct(private array $events) {}
 
     public function elementWaitEvent(int $timeoutMs): ?array
@@ -16,6 +16,14 @@ class ScriptedEventBridge extends FakeBridge
             return ['type' => NativeComponent::EVENT_SHUTDOWN];
         }
 
-        return array_shift($this->events);
+        $next = array_shift($this->events);
+
+        if ($next instanceof \Closure) {
+            $next();
+
+            return null;
+        }
+
+        return $next;
     }
 }
