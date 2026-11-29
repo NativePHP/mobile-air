@@ -661,18 +661,12 @@ class TestableComponent
 
         $this->guard(fn () => $this->scoped(function () {
             /** @var NativeComponent $this */
-            foreach ($this->pollDefinitions() as $def) {
-                if ($def['method'] !== null && method_exists($this, $def['method'])) {
-                    $this->runAction($def['method'], [], ActionSource::Poll);
-                } elseif ($def['method'] === null) {
-                    $this->askForFrame();
-                }
-            }
-
-            // The native:poll timers came due as well, and they ask for a frame.
-            if ($this->bladePollDeadlines !== []) {
-                $this->askForFrame();
-            }
+            // Every timer comes due at once, and runDuePolls() fires them as an
+            // idle tick does, and the rule for which ask for a frame is then
+            // in one place, so the harness cannot drift from the runloop.
+            $this->pollDefinitions = array_map(fn (array $poll) => [...$poll, 'next' => 0.0], $this->pollDefinitions());
+            $this->bladePollDeadlines = array_map(fn () => 0.0, $this->bladePollDeadlines);
+            $this->runDuePolls();
         }));
 
         return $this->afterInteraction();
