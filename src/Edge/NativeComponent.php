@@ -5903,7 +5903,7 @@ abstract class NativeComponent
      * screen published, so not after a reset, a full frame request
      * or an overlay, nor ever under Jump, as it sends them all.
      */
-    private function keepsNativeFrame(): bool
+    protected function keepsNativeFrame(): bool
     {
         $keeps = $this->nativeKeepsFrame === true
             && $this->nativePendingComponentEvents === []
