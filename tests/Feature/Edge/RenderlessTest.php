@@ -327,6 +327,25 @@ it('names no method for frames that two handlers asked for', function () {
     expect($this->hints)->toBe([]);
 });
 
+it('counts no frame for a turn that never published before the screen runs again', function () {
+    $screen = new RenderlessScreen;
+
+    runRenderlessLoop($screen, 'runLoop', array_fill(0, 29, renderlessTap('refresh')));
+
+    // A turn in which refresh() asks for a frame that is never published,
+    // as when its render throws, and the router then shows the screen.
+    // The first frame of the new session has no asker to count for.
+    $screen->__invokeInteraction('refresh', []);
+
+    runRenderlessLoop($screen, 'runLoop', []);
+    $atStart = $this->hints;
+
+    runRenderlessLoop($screen, 'runLoop', [renderlessTap('refresh')]);
+
+    expect($atStart)->toBe([])
+        ->and($this->hints)->toHaveCount(1);
+});
+
 it('names nothing when app.debug is off', function () {
     config(['app.debug' => false]);
 

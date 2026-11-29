@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\Log;
  *
  * A screen tells it who asked for each frame, and the frame it rendered.
  * It keeps both in WeakMaps, keyed by the screen, so they go with it,
- * and NativeComponent holds no field for the hint, nor its counts.
+ * and run() and runLoop() forget both, as each new session starts.
  *
  * @internal
  */
@@ -93,6 +93,13 @@ class RenderHints
                 class_basename($method), self::NAME_AFTER,
             ));
         }
+    }
+
+    /** Forget who asked for the screen's next frame, and the frame it rendered last. */
+    public static function forget(NativeComponent $screen): void
+    {
+        self::$askers?->offsetUnset($screen);
+        self::$frames?->offsetUnset($screen);
     }
 
     /** Forget everything, and read app.debug again, as a new PHP process would. For the test suites. */

@@ -3412,6 +3412,7 @@ abstract class NativeComponent
         $this->lastNodeHashes = [];
         $this->publishCount = 0;
         $this->publishedFrame = null;
+        RenderHints::forget($this);
 
         nativephp_element_init();
 
@@ -3673,6 +3674,7 @@ abstract class NativeComponent
         $this->lastNodeHashes = [];
         $this->publishCount = 0;
         $this->publishedFrame = null;
+        RenderHints::forget($this);
 
         if (empty($this->nativeEventListeners)) {
             $this->registerNativeEventListeners();
