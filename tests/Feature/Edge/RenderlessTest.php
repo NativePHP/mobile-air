@@ -168,16 +168,8 @@ function makeRenderlessPollsDue(NativeComponent $screen): void
     $polls->setValue($screen, array_map(fn (array $poll) => [...$poll, 'next' => 0.0], $polls->getValue($screen)));
 }
 
-/** Forget whether the hint runs, and what it counted, as a new PHP process would. */
-function forgetRenderlessHints(): void
-{
-    renderlessProperty('nativeHintsRenders')->setValue(null, null);
-    renderlessProperty('nativeRendersForNothing')->setValue(null, []);
-}
-
 beforeEach(function () {
     config(['app.debug' => true, 'logging.default' => 'null']);
-    forgetRenderlessHints();
 
     $this->hints = [];
 
@@ -189,7 +181,6 @@ beforeEach(function () {
 });
 
 afterEach(function () {
-    forgetRenderlessHints();
     putenv('JUMP_BRIDGE_PORT');
     FakeBridge::disable();
 });
@@ -338,7 +329,6 @@ it('names no method for frames that two handlers asked for', function () {
 
 it('names nothing when app.debug is off', function () {
     config(['app.debug' => false]);
-    forgetRenderlessHints();
 
     runRenderlessLoop(new RenderlessScreen, 'runLoop', array_fill(0, 40, renderlessTap('refresh')));
 
