@@ -5559,7 +5559,7 @@ abstract class NativeComponent
         // Extensions run inside __runHandler() too, so a ValidationException
         // from a method body an extension runs itself reaches ValidatesInput
         // the same way as one from callAction().
-        return $this->__runHandler($next, self::isRenderless($this, $method), $method);
+        return $this->__runHandler($next, $method);
     }
 
     /**
@@ -5835,17 +5835,17 @@ abstract class NativeComponent
      *           component further out with the trait (a child whose
      *           emit() ran this listener) lets it reach the overlay.
      *
-     *           runAction() names the method it runs, for the hint on
-     *           renders that change nothing. A closure is unnamed,
-     *           so a turn which runs one has no method to name.
+     *           runAction() names the method it runs, and its #[Renderless]
+     *           is read here from that name, which the hint also learns.
+     *           A closure has no name, so a turn with one names none.
      */
-    public function __runHandler(\Closure $handler, bool $renderless = false, string $method = ''): mixed
+    public function __runHandler(\Closure $handler, string $method = ''): mixed
     {
         // Each handler starts out with its own answer, from #[Renderless].
         // Nested ones keep theirs, which the screen hears as each ends,
         // and one that throws, or keeps failed validation, asks too.
         $outer = $this->nativeSkipsRender;
-        $this->nativeSkipsRender = $renderless;
+        $this->nativeSkipsRender = $method !== '' && self::isRenderless($this, $method);
         $skips = false;
 
         try {
