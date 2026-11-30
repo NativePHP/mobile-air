@@ -1324,6 +1324,11 @@ class NativeElementCollector
             $props['dark_font_size'] = (int) $dark['fontSize'];
         }
 
+        // Display override (`dark:hidden`, `dark:flex`)
+        if (isset($dark['display'])) {
+            $props['dark_display'] = (int) $dark['display'];
+        }
+
         return $props;
     }
 
