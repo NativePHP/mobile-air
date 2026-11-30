@@ -72,6 +72,10 @@ struct FlexContainer: Layout {
     /// Direct access to child nodes — LayoutValueKeys don't propagate through ViewModifiers,
     /// so we pass the node array and index into flex properties directly.
     let childNodes: [NativeUINode]
+    /// Whether the appearance is dark, so a child's `dark_display` applies.
+    /// A Layout can't read the environment, so each view that builds one
+    /// passes `colorScheme == .dark` the way `ResolvedNodeView` does.
+    let dark: Bool
 
     init(
         direction: Int = FlexDirection.column,
@@ -79,7 +83,8 @@ struct FlexContainer: Layout {
         align: Int = AlignItems.stretch,
         gap: CGFloat = 0,
         wrap: Int = 0,
-        childNodes: [NativeUINode] = []
+        childNodes: [NativeUINode] = [],
+        dark: Bool = false
     ) {
         self.direction = direction
         self.justify = justify
@@ -87,6 +92,7 @@ struct FlexContainer: Layout {
         self.gap = gap
         self.wrap = wrap
         self.childNodes = childNodes
+        self.dark = dark
     }
 
     // MARK: - Cache
@@ -178,7 +184,8 @@ struct FlexContainer: Layout {
         cache.absoluteIndices.reserveCapacity(subviews.count)
 
         for (i, _) in subviews.enumerated() {
-            let layout = i < childNodes.count ? childNodes[i].layout : nil
+            let node = i < childNodes.count ? childNodes[i] : nil
+            let layout = node?.layout
             let info = ChildInfo(
                 flexGrow: CGFloat(layout?.flexGrow ?? 0),
                 flexShrink: CGFloat(layout?.flexShrink ?? 0),
@@ -192,7 +199,7 @@ struct FlexContainer: Layout {
                 positionRight: CGFloat(layout?.positionRight ?? 0),
                 positionBottom: CGFloat(layout?.positionBottom ?? 0),
                 positionLeft: CGFloat(layout?.positionLeft ?? 0),
-                display: layout?.display ?? 0,
+                display: node?.effectiveDisplay(dark: dark) ?? Display.flex,
                 // flex_basis is "set" only when its mode is fixed (1) — that
                 // distinguishes Tailwind's `flex-1` (which sends 0/fixed) from
                 // an unset basis (mode=0/auto). Without this check, an explicit

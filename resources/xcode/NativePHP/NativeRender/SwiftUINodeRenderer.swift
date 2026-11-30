@@ -505,10 +505,10 @@ struct ResolvedNodeView: View, Equatable {
             // whose type already doubles with every step (see
             // `NodeDecorationsModifier`).
             laidOut
-                .modifier(NodeDecorationsModifier(node: node, decorations: decorations))
+                .modifier(NodeDecorationsModifier(node: node, decorations: decorations, dark: colorScheme == .dark))
                 .modifier(NodeLayoutAnimationModifier(signature: node.structureSignature))
         } else {
-            laidOut.modifier(NodeDecorationsModifier(node: node, decorations: decorations))
+            laidOut.modifier(NodeDecorationsModifier(node: node, decorations: decorations, dark: colorScheme == .dark))
         }
     }
 
@@ -550,7 +550,8 @@ struct ResolvedNodeView: View, Equatable {
                 align: node.layout?.alignItems ?? AlignItems.stretch,
                 gap: CGFloat(node.layout?.gap ?? 0),
                 wrap: node.layout?.flexWrap ?? 0,
-                childNodes: node.children
+                childNodes: node.children,
+                dark: colorScheme == .dark
             ) {
                 ForEach(node.children) { child in
                     NodeView(node: child)
@@ -674,7 +675,8 @@ struct NodeDecorations: OptionSet {
             || props.getFloat("press-translate-y", default: 0) != 0 {
             insert(.pressFeedback)
         }
-        if node.layout?.display == Display.none {
+        // In both appearances, so a switch between them never rebuilds the node.
+        if node.layout?.display == Display.none || props.has("dark_display") {
             insert(.hidden)
         }
         if NodeAccessibility.applies(to: node) {
@@ -717,6 +719,7 @@ extension View {
 private struct NodeDecorationsModifier: ViewModifier {
     let node: NativeUINode
     let decorations: NodeDecorations
+    let dark: Bool
 
     func body(content: Content) -> some View {
         content
@@ -775,7 +778,7 @@ private struct NodeDecorationsModifier: ViewModifier {
             // size, so hiding only the content painted its `bg-*` over its
             // siblings (`xl:hidden` in a row showed an empty bar).
             .nodeModifier(if: decorations.contains(.hidden)) {
-                $0.opacity(node.layout?.display == Display.none ? 0 : 1)
+                $0.opacity(node.effectiveDisplay(dark: dark) == Display.none ? 0 : 1)
             }
     }
 }
