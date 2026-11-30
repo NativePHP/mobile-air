@@ -509,6 +509,7 @@ abstract class Element
     public function hidden(): static
     {
         $this->layout['display'] = 1;
+        unset($this->darkProps['dark_display']);
 
         return $this;
     }

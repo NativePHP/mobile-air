@@ -221,6 +221,23 @@ it('sends a dark display from programmatic class()', function () {
         ->and($tree['props']['dark_display'])->toBe(0);
 });
 
+it('keeps the hidden attribute over a dark display', function (string $type) {
+    NativeElementCollector::leaf($type, ['hidden' => true, 'class' => 'dark:flex dark:bg-[#000000]']);
+
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props'])->toHaveKey('dark_bg_color')
+        ->not->toHaveKey('dark_display');
+})->with(['column', 'divider']);
+
+it('keeps hidden() over a dark display from programmatic class()', function () {
+    $tree = Column::make()->class('dark:flex')->hidden()->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props'] ?? [])->not->toHaveKey('dark_display');
+});
+
 it('sends a border colour without a width from programmatic class()', function () {
     $tree = Divider::make()->class('border-[#FF0000]')->toArray(new CallbackRegistry);
 
