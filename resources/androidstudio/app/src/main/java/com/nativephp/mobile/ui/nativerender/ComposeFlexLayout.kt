@@ -1,5 +1,6 @@
 package com.nativephp.mobile.ui.nativerender
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -163,6 +164,8 @@ fun FlexContainer(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val isDarkMode = isSystemInDarkTheme()
+
     // Separate absolute children from flow children
     val hasAbsolute = childNodes.any { (it.layout?.positionType ?: 0) == PositionType.ABSOLUTE }
 
@@ -181,9 +184,9 @@ fun FlexContainer(
             contentAlignment = flowContentAlignment(direction, justify, align)
         ) {
             if (direction == FlexDirection.ROW) {
-                FlexRow(justify, align, gap, wrap, childNodes, Modifier, content)
+                FlexRow(justify, align, gap, wrap, childNodes, isDarkMode, Modifier, content)
             } else {
-                FlexColumn(justify, align, gap, childNodes, Modifier, content)
+                FlexColumn(justify, align, gap, childNodes, isDarkMode, Modifier, content)
             }
             // Overlay absolute children on the container's real bounds.
             // CSS semantics, mirroring iOS `FlexContainer.placeAbsolute`:
@@ -201,7 +204,7 @@ fun FlexContainer(
                 // Skipped like hidden flow children. Composed, a hidden
                 // absolute child still drew its `bg-*` at its fixed size,
                 // because nodeLayout's size(0) / alpha(0) sit inside nodeStyle.
-                if ((node.layout?.display ?: 0) == Display.NONE) return@forEach
+                if (node.effectiveDisplay(isDarkMode) == Display.NONE) return@forEach
                 if ((node.layout?.positionType ?: 0) == PositionType.ABSOLUTE) {
                     key(node.id, node.type) {
                         AbsolutePositionedChild(node = node, modifier = Modifier.matchParentSize())
@@ -211,9 +214,9 @@ fun FlexContainer(
         }
     } else {
         if (direction == FlexDirection.ROW) {
-            FlexRow(justify, align, gap, wrap, childNodes, modifier, content)
+            FlexRow(justify, align, gap, wrap, childNodes, isDarkMode, modifier, content)
         } else {
-            FlexColumn(justify, align, gap, childNodes, modifier, content)
+            FlexColumn(justify, align, gap, childNodes, isDarkMode, modifier, content)
         }
     }
 }
@@ -305,6 +308,7 @@ private fun FlexColumn(
     align: Int,
     gap: Float,
     childNodes: List<NativeUINode>,
+    isDarkMode: Boolean,
     modifier: Modifier,
     content: @Composable () -> Unit
 ) {
@@ -331,7 +335,7 @@ private fun FlexColumn(
         horizontalAlignment = alignment
     ) {
         childNodes.forEachIndexed { i, node ->
-            if ((node.layout?.display ?: 0) == Display.NONE) return@forEachIndexed
+            if (node.effectiveDisplay(isDarkMode) == Display.NONE) return@forEachIndexed
             if ((node.layout?.positionType ?: 0) == PositionType.ABSOLUTE) return@forEachIndexed
 
             val childMod = buildChildModifier(node, isRow = false, align = align, scope = this)
@@ -360,6 +364,7 @@ private fun FlexRow(
     gap: Float,
     wrap: Int,
     childNodes: List<NativeUINode>,
+    isDarkMode: Boolean,
     modifier: Modifier,
     content: @Composable () -> Unit
 ) {
@@ -390,7 +395,7 @@ private fun FlexRow(
             verticalArrangement = if (gap > 0f) Arrangement.spacedBy(gap.dp) else Arrangement.Top
         ) {
             childNodes.forEach { node ->
-                if ((node.layout?.display ?: 0) == Display.NONE) return@forEach
+                if (node.effectiveDisplay(isDarkMode) == Display.NONE) return@forEach
                 if ((node.layout?.positionType ?: 0) == PositionType.ABSOLUTE) return@forEach
                 val childMod = buildChildModifier(node, isRow = true, align = align, scope = this)
                 // same definite-width gate for flex-wrap children —
@@ -408,7 +413,7 @@ private fun FlexRow(
     }
 
     val flowNodes = childNodes.filter {
-        (it.layout?.display ?: 0) != Display.NONE && (it.layout?.positionType ?: 0) != PositionType.ABSOLUTE
+        it.effectiveDisplay(isDarkMode) != Display.NONE && (it.layout?.positionType ?: 0) != PositionType.ABSOLUTE
     }
 
     // Once a row has needed KeptWidthsFirstRowPolicy it keeps it. Switching

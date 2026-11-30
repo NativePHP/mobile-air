@@ -381,6 +381,15 @@ data class NativeUINode(
         variants.forEachIndexed { index, v -> if (width >= v.minWidth) winner = index }
         return winner
     }
+
+    /**
+     * The display this node is laid out with: `dark_display` in dark mode
+     * when the node has one, else its layout's display. A missing prop
+     * is not 0, so a `hidden dark:flex` node stays hidden in light.
+     */
+    fun effectiveDisplay(isDarkMode: Boolean): Int =
+        if (isDarkMode && props.has("dark_display")) props.getInt("dark_display")
+        else layout?.display ?: Display.FLEX
 }
 
 /**
