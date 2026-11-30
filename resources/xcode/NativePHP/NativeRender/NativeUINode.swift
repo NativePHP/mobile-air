@@ -224,7 +224,6 @@ final class NativeUINode: Identifiable, Equatable {
         hasher.combine(id)
         hasher.combine(type)
         hasher.combine(layout?.display ?? 0)
-        hasher.combine(props.getInt("dark_display", default: -1))
         hasher.combine(children.count)
         for child in children {
             hasher.combine(child.structureSignature)
@@ -319,17 +318,6 @@ final class NativeUINode: Identifiable, Equatable {
             winner = index
         }
         return winner
-    }
-
-    /// The display the node is laid out with: `dark_display` in dark
-    /// mode when the node carries one, else its layout's display.
-    /// Absent is not 0: `hidden dark:flex` is hidden in light.
-    func effectiveDisplay(dark: Bool) -> Int {
-        if dark, props.has("dark_display") {
-            return props.getInt("dark_display")
-        }
-
-        return layout?.display ?? Display.flex
     }
 
     static func == (lhs: NativeUINode, rhs: NativeUINode) -> Bool {
