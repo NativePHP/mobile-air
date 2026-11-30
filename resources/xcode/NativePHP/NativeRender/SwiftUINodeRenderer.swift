@@ -458,13 +458,16 @@ struct NodeView: View, Equatable {
 
     @Environment(\.windowWidth) private var windowWidth
     @Environment(\.availableWidth) private var availableWidth
+    @Environment(\.colorScheme) private var colorScheme
 
     static func == (lhs: NodeView, rhs: NodeView) -> Bool {
         lhs.node === rhs.node
     }
 
     var body: some View {
-        ResolvedNodeView(node: node.resolved(forWidth: windowWidth > 0 ? windowWidth : availableWidth))
+        // Breakpoints first: a variant's layout carries the light display.
+        let width = windowWidth > 0 ? windowWidth : availableWidth
+        ResolvedNodeView(node: node.resolved(forWidth: width).resolved(dark: colorScheme == .dark))
     }
 }
 
@@ -674,7 +677,8 @@ struct NodeDecorations: OptionSet {
             || props.getFloat("press-translate-y", default: 0) != 0 {
             insert(.pressFeedback)
         }
-        if node.layout?.display == Display.none {
+        // In both appearances, so a switch between them never rebuilds the node.
+        if node.layout?.display == Display.none || props.has("dark_display") {
             insert(.hidden)
         }
         if NodeAccessibility.applies(to: node) {
