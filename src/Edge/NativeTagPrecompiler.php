@@ -350,6 +350,11 @@ class NativeTagPrecompiler
             return $value;
         }
 
+        // The slot of a webview is HTML, so what is in it stays out
+        // of the passes below. Each marker holds its place until
+        // they are done, and the Blade in it is back by then.
+        [$value, $held] = $this->holdWebviewSlots($value);
+
         // A bare tag no registered element claims is left as markup, and a
         // native render drops markup on the floor. Say so before that happens.
         $this->reportUnknownBareTags($value);
@@ -527,7 +532,67 @@ class NativeTagPrecompiler
             );
         }
 
-        return $this->compileBlocks($value);
+        return $this->compileBlocks($held === [] ? $value : strtr($value, $held));
+    }
+
+    /**
+     * Take the HTML out of the slot of every webview and leave a marker
+     * in its place. A closing tag closes the webview that was opened
+     * last, and a webview inside of another is HTML of the other.
+     *
+     * A `<native:*>` tag in a slot stays an element like any other, and
+     * only the HTML around it is taken. A webview that closes itself
+     * has no slot, and one that is never closed has none to take.
+     *
+     * @return array{string, array<string, string>} The template, and what each marker stands for.
+     */
+    private function holdWebviewSlots(string $value): array
+    {
+        $held = [];
+
+        if (! str_contains($value, 'webview')) {
+            return [$value, $held];
+        }
+
+        $attrs = '(?:'.self::ATTRIBUTES.')';
+        $webview = '(?:native\s*:\s*)?webview(?![a-zA-Z0-9\-_])\s*';
+        $native = 'native\s*:\s*[a-zA-Z0-9\-_]+\s*';
+
+        preg_match_all('/<\s*'.$webview.$attrs.'\s*\/?>|<\/\s*'.$webview.'>/s', $value, $tags, PREG_OFFSET_CAPTURE);
+
+        $open = [];
+        $slots = [];
+
+        foreach ($tags[0] as [$tag, $offset]) {
+            if (str_starts_with($tag, '</')) {
+                if (($start = array_pop($open)) === null) {
+                    continue;
+                }
+
+                while ($slots !== [] && end($slots)[0] > $start) {
+                    array_pop($slots);
+                }
+
+                $slots[] = [$start, $offset - $start];
+            } elseif (! str_ends_with($tag, '/>')) {
+                $open[] = $offset + strlen($tag);
+            }
+        }
+
+        foreach (array_reverse($slots) as [$start, $length]) {
+            $parts = preg_split('/(<\s*'.$native.$attrs.'\s*\/?>|<\/\s*'.$native.'>)/s', substr($value, $start, $length), -1, PREG_SPLIT_DELIM_CAPTURE);
+
+            foreach ($parts as $i => $html) {
+                if ($i % 2 === 0 && $html !== '') {
+                    $parts[$i] = "\0webview-slot-".count($held)."\0";
+                    $held[$parts[$i]] = $html;
+                }
+            }
+
+            $value = substr_replace($value, implode('', $parts), $start, $length);
+        }
+
+        return [$value, $held];
     }
 
     /**
