@@ -97,6 +97,24 @@ class NativeTagPrecompiler
 
     private const C = '\\Native\\Mobile\\Edge\\NativeElementCollector';
 
+    /**
+     * What a tag can have between its name and its end, as a pattern.
+     *
+     * It uses possessive quantifiers (`*+`) to keep PCRE from
+     * catastrophically backtracking when a long template has many tags
+     * and quoted attribute values. The earlier non-possessive form hit
+     * PHP's pcre.backtrack_limit on templates above ~9KB, returning NULL
+     * silently — caller saw "No root element was built" because tags
+     * weren't transformed.
+     *
+     * The character class also excludes `/` so the trailing `/>`
+     * terminator of a self-closing tag stays visible to the closing
+     * pattern. Without that exclusion the possessive `*+` would
+     * swallow the `/` and the regex would fail to match (where the
+     * non-possessive form previously backtracked to release it).
+     */
+    private const ATTRIBUTES = '(?:[^>"\'\/]*+(?:"[^"]*+"|\'[^\']*+\')[^>"\'\/]*+)*+|[^>"\'\/]*+';
+
     /** Blade conditionals other than @if that take an @else. */
     private const OTHER_ELSE_BLOCKS = ['auth', 'guest', 'can', 'cannot', 'canany', 'env', 'production', 'session', 'context', 'hasSection', 'sectionMissing'];
 
@@ -460,19 +478,7 @@ class NativeTagPrecompiler
         // are resolved at runtime, so compile time can't tell the two apart.
         $value = preg_replace('/(?<=\s)@([a-zA-Z][a-zA-Z0-9_-]*)=/', '_event-$1=', $value);
 
-        // The attribute-region pattern below uses possessive quantifiers
-        // (`*+`) to keep PCRE from catastrophically backtracking when a
-        // long template has many tags and quoted attribute values. The
-        // earlier non-possessive form hit PHP's pcre.backtrack_limit on
-        // templates above ~9KB, returning NULL silently — caller saw
-        // "No root element was built" because tags weren't transformed.
-        //
-        // The character class also excludes `/` so the trailing `/>`
-        // terminator of a self-closing tag stays visible to the closing
-        // pattern. Without that exclusion the possessive `*+` would
-        // swallow the `/` and the regex would fail to match (where the
-        // non-possessive form previously backtracked to release it).
-        $attrs = "((?:[^>\"'\\/]*+(?:\"[^\"]*+\"|'[^']*+')[^>\"'\\/]*+)*+|[^>\"'\\/]*+)";
+        $attrs = '('.self::ATTRIBUTES.')';
 
         // 1. Self-closing tags: <native:type attrs />
         $value = preg_replace_callback(
