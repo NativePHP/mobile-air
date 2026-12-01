@@ -104,7 +104,7 @@ class NativeTagPrecompiler
      * catastrophically backtracking when a long template has many tags
      * and quoted attribute values. The earlier non-possessive form hit
      * PHP's pcre.backtrack_limit on templates above ~9KB, returning NULL
-     * silently — caller saw "No root element was built" because tags
+     * silently: the caller saw "No root element was built", as the tags
      * weren't transformed.
      *
      * The character class also excludes `/` so the trailing `/>`
