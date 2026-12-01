@@ -2,6 +2,11 @@
 
 use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\NativeElementCollector;
+use Native\Mobile\Edge\NativeRouter;
+use Native\Mobile\Events\Async\AsyncTaskFailed;
+use Native\Mobile\Events\Async\AsyncTaskFinished;
+use Native\Mobile\Support\AsyncTaskTransport;
+use Native\Mobile\Testing\FakeBridge;
 use Tests\TestCase;
 
 /*
@@ -79,4 +84,78 @@ function renderEdgeTree(string $blade, array $data = []): array
         @unlink(app('blade.compiler')->getCompiledPath($source));
         @unlink($source);
     }
+}
+
+/**
+ * A tap on the element whose handler is
+ * $method the way native posts it to
+ * the loop, with its callback id.
+ */
+function tapEvent(string $method): array
+{
+    return ['type' => 0, 'callback_id' => (new CallbackRegistry)->register($method)];
+}
+
+function finishedEvent(string $id, mixed $result): array
+{
+    return ['type' => 20, 'event' => AsyncTaskFinished::class, 'payload' => ['id' => $id, 'result' => $result]];
+}
+
+/**
+ * The completion of a task that failed, the way native posts it to the loop.
+ * Its class is not that of a timeout, so a test can tell these two apart.
+ */
+function failedEvent(string $id, string $message): array
+{
+    return ['type' => 20, 'event' => AsyncTaskFailed::class, 'payload' => [
+        'id' => $id, 'exceptionClass' => 'DomainException', 'message' => $message, 'trace' => null,
+    ]];
+}
+
+/** The parameter $name of every dispatch that the bridge got, oldest first. */
+function dispatched(FakeBridge $bridge, string $name): array
+{
+    return array_column(array_column($bridge->callsTo('AsyncTask.Dispatch'), 'params'), $name);
+}
+
+/**
+ * The lines that $run writes to the debug log of
+ * the router, which is on while it runs only.
+ *
+ * @return list<string>
+ */
+function debugLogOf(Closure $run): array
+{
+    $log = storage_path('logs/edge-nav.log');
+    $toggle = fn (?bool $on) => (fn () => static::$debugLogging = $on)->bindTo(null, NativeRouter::class)();
+
+    @unlink($log);
+    $toggle(true);
+
+    try {
+        $run();
+
+        return array_values(array_filter(explode("\n", (string) @file_get_contents($log))));
+    } finally {
+        $toggle(null);
+        @unlink($log);
+    }
+}
+
+/** Empty the spool of the async tasks, for the next test. */
+function emptyAsyncSpool(): void
+{
+    foreach (['payload', 'complete'] as $sub) {
+        array_map('unlink', glob(AsyncTaskTransport::directory($sub).DIRECTORY_SEPARATOR.'*') ?: []);
+    }
+}
+
+/**
+ * A fake bridge, which takes every async
+ * task it gets as a device would with
+ * a slot free. Nothing comes back.
+ */
+function asyncBridge(): FakeBridge
+{
+    return FakeBridge::enable()->respondTo('AsyncTask.Dispatch', ['success' => true]);
 }

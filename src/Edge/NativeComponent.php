@@ -39,10 +39,10 @@ use Native\Mobile\Edge\Layouts\Builders\TabBar;
 use Native\Mobile\Edge\Layouts\Builders\TabBarOptions;
 use Native\Mobile\Edge\Layouts\NativeLayout;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
-use Native\Mobile\Events\Async\AsyncTaskFinished;
 use Native\Mobile\Events\Concerns\BroadcastsGlobally;
 use Native\Mobile\Events\GlobalEventDispatcher;
 use Native\Mobile\Exceptions\AsyncTaskException;
+use Native\Mobile\Exceptions\AsyncTaskWaitStoppedException;
 use Native\Mobile\Facades\System as SystemFacade;
 use Native\Mobile\JumpBridge;
 use Native\Mobile\PendingAsyncTask;
@@ -2335,8 +2335,7 @@ abstract class NativeComponent
         // Async task completion (AsyncTask::dispatch()->finished()/failed()).
         // Handled before the generic callback path because it carries its own
         // screen-scoping and shared-alias delivery policy.
-        $asyncClass = str_starts_with($eventName, 'native:') ? substr($eventName, 7) : $eventName;
-        if ($asyncClass === AsyncTaskFinished::class || $asyncClass === AsyncTaskFailed::class) {
+        if (($asyncClass = AsyncTaskTransport::outcomeClass($eventName)) !== null) {
             $this->handleAsyncCompletion($asyncClass, is_array($payload) ? $payload : []);
 
             return;
@@ -2879,6 +2878,11 @@ abstract class NativeComponent
         $failed = $eventClass === AsyncTaskFailed::class;
         $scope = AsyncTaskRegistry::scope($id);
 
+        // The outcome of a task of a group changes nothing here until it runs
+        // a callback of the app, so the loops keep the frame until then. A
+        // component event that still waits to be delivered is a change.
+        $this->nativeEventUnheard = AsyncTaskRegistry::takeGroupTask($id, isset($payload['timedOut'])) && $this->nativePendingComponentEvents === [];
+
         // A task fails before it has run when its watchdog fires while it still
         // waits for a free background context, as every one can be when a server
         // takes requests and never answers them. Without its payload it does
@@ -2925,30 +2929,19 @@ abstract class NativeComponent
                 $callback = app($callback);
             }
 
-            // A closure written inside a child component keeps that child as
-            // $this, as long as the child is still mounted on this screen. A
-            // child that has since unmounted, or been replaced by a new
-            // instance under the same key, drops the result. Any other
-            // closure is bound to this screen so finished()/failed() can
-            // mutate its state. Static closures run without $this.
-            if ($callback instanceof \Closure && ! ($reflection = new \ReflectionFunction($callback))->isStatic()) {
-                $owner = $reflection->getClosureThis();
-
-                if (! $owner instanceof self) {
-                    $callback = \Closure::bind($callback, $this, static::class);
-                } elseif (! in_array($owner, iterator_to_array($this->componentTree(), false), true)) {
-                    return;
-                }
+            if ($callback instanceof \Closure && ($callback = AsyncTaskRegistry::bound($callback, $this)) === null) {
+                return;
             }
 
             if ($failed) {
-                $callback(new AsyncTaskException(
-                    (string) ($payload['message'] ?? 'Async task failed.'),
-                    (string) ($payload['exceptionClass'] ?? 'Exception'),
-                    $payload['trace'] ?? null,
-                ));
+                $ran = $callback(AsyncTaskException::fromPayload($payload));
             } else {
-                $callback($payload['result'] ?? null);
+                $ran = $callback($payload['result'] ?? null);
+            }
+
+            // A group answers false when it ran no callback of the app.
+            if ($ran !== false) {
+                $this->nativeEventUnheard = false;
             }
         } finally {
             // One outcome per task — drop the finished/failed sibling too.
@@ -3018,6 +3011,12 @@ abstract class NativeComponent
     public static function active(): ?self
     {
         return self::$nativeActiveComponent?->get();
+    }
+
+    /** @internal The router of the live screen, or null when there is none. */
+    public static function activeRouter(): ?NativeRouter
+    {
+        return self::active()?->nativeRouter;
     }
 
     /**
@@ -3648,6 +3647,11 @@ abstract class NativeComponent
                 'flushDispatchedEvents()',
                 fn () => $this->flushDispatchedEvents(),
             );
+
+            // Once a hot reload or a shutdown stopped a wait(), the frame stays
+            // as it is until the loop has acted on that event. A handler cut
+            // short, like mount(), may leave a screen that cannot render.
+            $skipRender = $skipRender || $this->nativeRouter?->isStopping();
 
             // A native event that went unheard leaves the frame on screen
             // as it is. Its callback ids and computed values are still
@@ -4323,6 +4327,13 @@ abstract class NativeComponent
 
     public function renderErrorScreen(\Throwable $e): void
     {
+        // A hot reload or a shutdown stopped a wait() in the handler.
+        // It is no error, and the loop acts on that event next, so
+        // nothing is reported and no screen is painted over it.
+        if (AsyncTaskWaitStoppedException::isBehind($e)) {
+            return;
+        }
+
         // The exception message, its origin and the stack trace are for whoever is BUILDING
         // the app, never for whoever is using it. With debug off a released app would
         // otherwise show a customer the sandbox path, compiled view hashes, internal class
@@ -5317,8 +5328,14 @@ abstract class NativeComponent
         }
     }
 
-    /** @return \Generator<int, NativeComponent> */
-    private function componentTree(): \Generator
+    /**
+     * The component and every child mounted on it, at any depth.
+     *
+     * @internal
+     *
+     * @return \Generator<int, NativeComponent>
+     */
+    public function componentTree(): \Generator
     {
         yield $this;
 
