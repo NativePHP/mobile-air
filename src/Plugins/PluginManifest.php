@@ -198,7 +198,8 @@ class PluginManifest implements JsonSerializable
         $hasNewIos = isset($data['ios']) && (
             isset($data['ios']['info_plist']) ||
             isset($data['ios']['dependencies']) ||
-            isset($data['ios']['min_version'])
+            isset($data['ios']['min_version']) ||
+            isset($data['ios']['extensions'])
         );
 
         // If we have any new format keys, treat as new format
@@ -246,6 +247,8 @@ class PluginManifest implements JsonSerializable
             }
         }
 
+        $this->validateIosExtensions($data['ios']['extensions'] ?? null);
+
         // Validate components structure (for UI plugins)
         foreach ($data['components'] ?? [] as $index => $component) {
             if (empty($component['type'])) {
@@ -286,6 +289,75 @@ class PluginManifest implements JsonSerializable
                             "Component '{$component['type']}' has invalid element_events name"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * Check the app extension targets a plugin declares under `ios.extensions`.
+     *
+     * Each one becomes its own target in the Xcode project with its own bundle
+     * ID, so it needs its own provisioning profile. The bundle ID is always the
+     * app's own ID plus the suffix, because Apple requires an extension's ID to
+     * start with its host app's.
+     */
+    protected function validateIosExtensions(mixed $extensions): void
+    {
+        if ($extensions === null) {
+            return;
+        }
+
+        if (! is_array($extensions) || ! array_is_list($extensions)) {
+            throw new InvalidArgumentException(
+                'Plugin manifest field `ios.extensions` must be a list of extensions'
+            );
+        }
+
+        $suffixes = [];
+
+        foreach ($extensions as $index => $extension) {
+            if (! is_array($extension)) {
+                throw new InvalidArgumentException(
+                    "iOS extension at index {$index} must be an object"
+                );
+            }
+
+            $suffix = $extension['bundle_id_suffix'] ?? null;
+
+            if (! is_string($suffix) || ! preg_match('/^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/', $suffix)) {
+                throw new InvalidArgumentException(
+                    "iOS extension at index {$index} needs a 'bundle_id_suffix' made of letters, numbers, hyphens and dots"
+                );
+            }
+
+            if (isset($suffixes[$suffix])) {
+                throw new InvalidArgumentException(
+                    "iOS extension bundle_id_suffix '{$suffix}' is declared more than once"
+                );
+            }
+
+            $suffixes[$suffix] = true;
+
+            if (isset($extension['name']) && ! is_string($extension['name'])) {
+                throw new InvalidArgumentException(
+                    "iOS extension '{$suffix}' field 'name' must be a string"
+                );
+            }
+
+            $capabilities = $extension['capabilities'] ?? [];
+
+            if (! is_array($capabilities) || ! array_is_list($capabilities)) {
+                throw new InvalidArgumentException(
+                    "iOS extension '{$suffix}' field 'capabilities' must be a list of strings"
+                );
+            }
+
+            foreach ($capabilities as $capability) {
+                if (! is_string($capability) || $capability === '') {
+                    throw new InvalidArgumentException(
+                        "iOS extension '{$suffix}' field 'capabilities' must be a list of strings"
+                    );
                 }
             }
         }

@@ -24,8 +24,11 @@ use Native\Mobile\Support\BuildFingerprint;
 use Native\Mobile\Support\BuildState;
 use Native\Mobile\Support\BundleExclusions;
 use Native\Mobile\Support\BundleFileManager;
+use Native\Mobile\Support\Ios\ExtensionProvisioningProfiles;
+use Native\Mobile\Support\Ios\XcodeProject;
 
 use function Laravel\Prompts\error;
+use function Laravel\Prompts\warning;
 
 class BuildIosAppCommand extends Command
 {
@@ -295,6 +298,12 @@ class BuildIosAppCommand extends Command
         // Compile plugins AFTER core config so plugin entries (like info_plist)
         // aren't overwritten by updateInfoPlistFiles()
         if (! $this->compileIosPlugins()) {
+            return false;
+        }
+
+        // After plugins, because a plugin's post_compile hook is what adds an
+        // app extension target to the project.
+        if (! $this->configureExtensionProvisioningProfiles()) {
             return false;
         }
 
@@ -1354,16 +1363,11 @@ class BuildIosAppCommand extends Command
         }
 
         $teamId = getenv('IOS_TEAM_ID') ?: config('nativephp.development_team');
-        $provisioningProfileName = getenv('EXTRACTED_PROVISIONING_PROFILE_NAME');
-        $tempKeychainPath = getenv('NATIVEPHP_TEMP_KEYCHAIN_PATH');
 
         $certPath = env('IOS_DISTRIBUTION_CERTIFICATE_PATH');
         $provisioningPath = env('IOS_DISTRIBUTION_PROVISIONING_PROFILE_PATH');
 
-        $hasFileBasedCreds = $certPath && $provisioningPath && $teamId;
-        $hasTempKeychain = $tempKeychainPath && $teamId;
-
-        if ($hasTempKeychain || $hasFileBasedCreds) {
+        if ($this->usesManualSigning()) {
             return [
                 'CODE_SIGN_STYLE=Manual',
                 "DEVELOPMENT_TEAM={$teamId}",
@@ -1441,6 +1445,125 @@ class BuildIosAppCommand extends Command
 
             return false;
         }
+    }
+
+    /**
+     * Whether an archive is signed manually with CI credentials rather than
+     * left to Xcode's automatic signing.
+     */
+    private function usesManualSigning(): bool
+    {
+        if ($this->option('simulated') || $this->option('target')) {
+            return false;
+        }
+
+        $teamId = getenv('IOS_TEAM_ID') ?: config('nativephp.development_team');
+
+        if (! $teamId) {
+            return false;
+        }
+
+        return getenv('NATIVEPHP_TEMP_KEYCHAIN_PATH')
+            || (env('IOS_DISTRIBUTION_CERTIFICATE_PATH') && env('IOS_DISTRIBUTION_PROVISIONING_PROFILE_PATH'));
+    }
+
+    /**
+     * Give each app extension target its provisioning profile, then check that
+     * every target the archive will sign has one.
+     *
+     * Signing is manual for the whole archive, so a target without a profile
+     * fails deep inside xcodebuild with "requires a provisioning profile". It
+     * is caught here instead, with the target and bundle ID that need one.
+     */
+    private function configureExtensionProvisioningProfiles(): bool
+    {
+        $pbxPath = $this->xcodeProjectPath.'/project.pbxproj';
+
+        if (! file_exists($pbxPath)) {
+            return true;
+        }
+
+        $project = XcodeProject::fromFile($pbxPath);
+
+        foreach (ExtensionProvisioningProfiles::all() as $bundleId => $uuid) {
+            $targets = $project->assignProvisioningProfile($bundleId, $uuid);
+
+            if ($targets === []) {
+                warning("No target in the Xcode project has the bundle ID {$bundleId}, so its provisioning profile was not used.");
+
+                continue;
+            }
+
+            $this->components->twoColumnDetail('Extension profile', implode(', ', $targets)." → {$bundleId}");
+        }
+
+        $project->save($pbxPath);
+
+        if (! $this->usesManualSigning()) {
+            return true;
+        }
+
+        $configuration = $this->option('release') ? 'Release' : 'Debug';
+        $missing = [];
+
+        foreach ($project->targetsBuiltBy('NativePHP') as $target) {
+            $settings = $target['configurations'][$configuration]['settings'] ?? null;
+
+            if ($settings === null || ($settings['CODE_SIGNING_ALLOWED'] ?? 'YES') === 'NO') {
+                continue;
+            }
+
+            if (! str_contains($target['product_type'], 'application') && ! str_contains($target['product_type'], 'app-extension')) {
+                continue;
+            }
+
+            if (empty($settings['PROVISIONING_PROFILE_SPECIFIER'])) {
+                $missing[$target['name']] = (string) ($settings['PRODUCT_BUNDLE_IDENTIFIER'] ?? 'unknown bundle ID');
+            }
+        }
+
+        if ($missing === []) {
+            return true;
+        }
+
+        $declaredBy = $this->pluginsDeclaringExtensions();
+
+        error('These targets need a provisioning profile before the app can be signed:');
+
+        foreach ($missing as $name => $bundleId) {
+            $source = isset($declaredBy[$bundleId]) ? " (added by {$declaredBy[$bundleId]})" : '';
+            $this->line("   - {$name}: {$bundleId}{$source}");
+        }
+
+        $this->newLine();
+        $this->line('   Create an App Store provisioning profile for each bundle ID, put them in one directory');
+        $this->line('   and pass it with --extension-profiles-path (or set '.ExtensionProvisioningProfiles::PATH_ENV.').');
+
+        file_put_contents(
+            $this->logPath,
+            'ERROR: Missing provisioning profile for '.implode(', ', $missing).PHP_EOL,
+            FILE_APPEND
+        );
+
+        return false;
+    }
+
+    /**
+     * Which plugin declares each extension bundle ID in its manifest.
+     *
+     * @return array<string, string>
+     */
+    private function pluginsDeclaringExtensions(): array
+    {
+        $declaredBy = [];
+
+        foreach (app(PluginRegistry::class)->all() as $plugin) {
+            foreach ($plugin->getIosExtensions() as $extension) {
+                $declaredBy[$extension['bundle_id']] = "{$plugin->name}, {$extension['name']}";
+            }
+        }
+
+        return $declaredBy;
     }
 
     /**

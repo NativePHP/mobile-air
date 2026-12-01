@@ -116,6 +116,24 @@ class Plugin
         return $this->manifest->ios['capabilities'] ?? [];
     }
 
+    /**
+     * App extension targets this plugin adds to the Xcode project, each with
+     * the bundle ID it will have for the given app.
+     *
+     * @return list<array{name: string, bundle_id_suffix: string, bundle_id: string, capabilities: list<string>}>
+     */
+    public function getIosExtensions(?string $appId = null): array
+    {
+        $appId ??= (string) config('nativephp.app_id');
+
+        return array_map(fn (array $extension): array => [
+            'name' => $extension['name'] ?? $extension['bundle_id_suffix'],
+            'bundle_id_suffix' => $extension['bundle_id_suffix'],
+            'bundle_id' => $appId.'.'.$extension['bundle_id_suffix'],
+            'capabilities' => $extension['capabilities'] ?? [],
+        ], $this->manifest->ios['extensions'] ?? []);
+    }
+
     public function getIosBackgroundModes(): array
     {
         return $this->manifest->ios['background_modes'] ?? [];
