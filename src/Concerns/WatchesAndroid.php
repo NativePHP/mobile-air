@@ -4,8 +4,8 @@ namespace Native\Mobile\Concerns;
 
 use Native\Mobile\Edge\NativeRouter;
 use Native\Mobile\Support\PathHelper;
-use SupaNative\Core\Concerns\ManagesPollingWatcher;
-use SupaNative\Core\Concerns\ManagesWatchman;
+use SuperNative\Core\Concerns\ManagesPollingWatcher;
+use SuperNative\Core\Concerns\ManagesWatchman;
 use Symfony\Component\Process\Process;
 
 trait WatchesAndroid

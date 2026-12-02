@@ -6,8 +6,8 @@ use Illuminate\View\View;
 use Native\Mobile\Edge\Elements\TopBar;
 use Native\Mobile\Edge\Elements\TopBarAction;
 use Native\Mobile\Edge\Elements\TopBarTitle;
-use SupaNative\Core\Edge\Element;
-use SupaNative\Core\Edge\Elements\Image;
+use SuperNative\Core\Edge\Element;
+use SuperNative\Core\Edge\Elements\Image;
 
 /**
  * Fluent builder for the top navigation bar.

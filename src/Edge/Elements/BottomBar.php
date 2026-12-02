@@ -2,8 +2,8 @@
 
 namespace Native\Mobile\Edge\Elements;
 
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\Element;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\Element;
 
 /**
  * Marker element wrapping a `NativeLayout::bottomBar()` result so the

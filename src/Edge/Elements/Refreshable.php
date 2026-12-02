@@ -2,9 +2,9 @@
 
 namespace Native\Mobile\Edge\Elements;
 
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\Contracts\ShowsScrollIndicators;
-use SupaNative\Core\Edge\Element;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\Contracts\ShowsScrollIndicators;
+use SuperNative\Core\Edge\Element;
 
 /**
  * Wraps content in a scrolling container with native pull-to-refresh.

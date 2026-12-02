@@ -5,7 +5,7 @@ namespace Tests\Feature;
 use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Commands\BuildIosAppCommand;
-use SupaNative\Core\Support\CaBundle;
+use SuperNative\Core\Support\CaBundle;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\TestCase;

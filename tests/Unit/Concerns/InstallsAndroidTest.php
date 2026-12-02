@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\File;
 use Mockery;
 use Native\Mobile\Concerns\InstallsAndroid;
 use Orchestra\Testbench\TestCase;
-use SupaNative\Core\Support\CaBundle;
+use SuperNative\Core\Support\CaBundle;
 
 class InstallsAndroidTest extends TestCase
 {

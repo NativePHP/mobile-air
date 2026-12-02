@@ -9,7 +9,7 @@ use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\Lane;
 use Native\Mobile\Support\NativeCallbacks;
 use Orchestra\Testbench\TestCase as BaseTestCase;
-use SupaNative\Core\CoreServiceProvider;
+use SuperNative\Core\CoreServiceProvider;
 
 abstract class TestCase extends BaseTestCase
 {

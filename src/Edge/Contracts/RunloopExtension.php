@@ -5,7 +5,7 @@ namespace Native\Mobile\Edge\Contracts;
 use Closure;
 use Native\Mobile\Edge\Extensions\RunloopExtensionBase;
 use Native\Mobile\Edge\NativeComponent;
-use SupaNative\Core\Edge\Enums\ActionSource;
+use SuperNative\Core\Edge\Enums\ActionSource;
 
 /**
  * A package's hook into every screen's runloop. Register one with

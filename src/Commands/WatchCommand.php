@@ -7,7 +7,7 @@ use Native\Mobile\Concerns\ManagesViteDevServer;
 use Native\Mobile\Concerns\RunsIos;
 use Native\Mobile\Concerns\WatchesAndroid;
 use Native\Mobile\Concerns\WatchesIos;
-use SupaNative\Core\Concerns\ManagesWatchman;
+use SuperNative\Core\Concerns\ManagesWatchman;
 
 use function Laravel\Prompts\select;
 

@@ -5,7 +5,7 @@ namespace Native\Mobile\Edge\Layouts\Builders;
 use InvalidArgumentException;
 use Native\Mobile\Concerns\HasPlatformIcon;
 use Native\Mobile\Edge\Elements\TopBarAction;
-use SupaNative\Core\Edge\Contracts\ConvertsToElement;
+use SuperNative\Core\Edge\Contracts\ConvertsToElement;
 
 /**
  * Fluent builder for a top-bar action (right-side icon buttons).

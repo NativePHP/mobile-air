@@ -2,16 +2,16 @@
 
 namespace Native\Mobile\Edge;
 
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\Element;
-use SupaNative\Core\Edge\Elements\Column;
-use SupaNative\Core\Edge\Elements\Divider;
-use SupaNative\Core\Edge\Elements\Pressable;
-use SupaNative\Core\Edge\Elements\Row;
-use SupaNative\Core\Edge\Elements\ScrollView;
-use SupaNative\Core\Edge\Elements\Spacer;
-use SupaNative\Core\Edge\Elements\Text;
-use SupaNative\Core\Edge\Elements\TextInput;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\Element;
+use SuperNative\Core\Edge\Elements\Column;
+use SuperNative\Core\Edge\Elements\Divider;
+use SuperNative\Core\Edge\Elements\Pressable;
+use SuperNative\Core\Edge\Elements\Row;
+use SuperNative\Core\Edge\Elements\ScrollView;
+use SuperNative\Core\Edge\Elements\Spacer;
+use SuperNative\Core\Edge\Elements\Text;
+use SuperNative\Core\Edge\Elements\TextInput;
 
 class BenchmarkComponent extends NativeComponent
 {

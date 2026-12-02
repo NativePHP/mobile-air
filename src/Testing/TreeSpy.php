@@ -2,8 +2,8 @@
 
 namespace Native\Mobile\Testing;
 
-use SupaNative\Core\Edge\Contracts\TreeObserver;
-use SupaNative\Core\Edge\TreeObservers;
+use SuperNative\Core\Edge\Contracts\TreeObserver;
+use SuperNative\Core\Edge\TreeObservers;
 
 /**
  * Test double for the TreeObservers broadcast: captures every published

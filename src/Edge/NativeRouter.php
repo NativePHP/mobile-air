@@ -8,13 +8,13 @@ use Illuminate\Support\Facades\Log;
 use Native\Mobile\Events\Screen\ScreenMounted;
 use Native\Mobile\Events\Screen\ScreenResumed;
 use Native\Mobile\Events\Screen\ScreenUnmounted;
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\ComponentRouteBinder;
-use SupaNative\Core\Edge\Contracts\NavigationHost;
-use SupaNative\Core\Edge\NativeDumpException;
-use SupaNative\Core\Edge\ScreenRegistry;
-use SupaNative\Core\Edge\Transition;
-use SupaNative\Core\Http\Bridge\RequestFactory;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\ComponentRouteBinder;
+use SuperNative\Core\Edge\Contracts\NavigationHost;
+use SuperNative\Core\Edge\NativeDumpException;
+use SuperNative\Core\Edge\ScreenRegistry;
+use SuperNative\Core\Edge\Transition;
+use SuperNative\Core\Http\Bridge\RequestFactory;
 
 /**
  * Implements [NavigationHost] because that is the whole of what core's half of
@@ -177,7 +177,7 @@ class NativeRouter implements NavigationHost
      * path → screen mapping. Populated by Route::native() calls.
      *
      * The component class is deliberately *not* here. It lives in
-     * [\SupaNative\Core\Edge\ScreenRegistry], which desktop reads too, and this
+     * [\SuperNative\Core\Edge\ScreenRegistry], which desktop reads too, and this
      * table asks for it by pattern rather than keeping a second copy that could
      * drift. Layouts stay behind because they are mobile's own concept: a stack
      * with a back chevron, a tab bar — nothing a desktop window has.

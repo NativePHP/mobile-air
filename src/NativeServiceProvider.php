@@ -62,16 +62,16 @@ use Native\Mobile\Support\Ios\PhpUrlGenerator;
 use Native\Mobile\Support\QueueWorkerSignal;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
-use SupaNative\Core\Contracts\RoutesGlobalEvents;
-use SupaNative\Core\Edge\EdgeLog;
-use SupaNative\Core\Edge\ElementRegistry;
-use SupaNative\Core\Edge\Exceptions\UnknownElementException;
-use SupaNative\Core\Edge\ImageSource;
-use SupaNative\Core\Edge\NativeTagPrecompiler;
-use SupaNative\Core\Edge\ScreenRoutes;
-use SupaNative\Core\Edge\TailwindParser;
-use SupaNative\Core\Platform as RenderPlatform;
-use SupaNative\Core\Support\GlobalEventDispatcher;
+use SuperNative\Core\Contracts\RoutesGlobalEvents;
+use SuperNative\Core\Edge\EdgeLog;
+use SuperNative\Core\Edge\ElementRegistry;
+use SuperNative\Core\Edge\Exceptions\UnknownElementException;
+use SuperNative\Core\Edge\ImageSource;
+use SuperNative\Core\Edge\NativeTagPrecompiler;
+use SuperNative\Core\Edge\ScreenRoutes;
+use SuperNative\Core\Edge\TailwindParser;
+use SuperNative\Core\Platform as RenderPlatform;
+use SuperNative\Core\Support\GlobalEventDispatcher;
 
 class NativeServiceProvider extends PackageServiceProvider
 {
@@ -350,14 +350,14 @@ class NativeServiceProvider extends PackageServiceProvider
 
         // The `<native:*>` Blade layer — precompiler, the element Blade
         // components, the app/NativeComponents sweep and the stale-compiled-
-        // view guard — is registered by supanative/core's provider. It is
+        // view guard — is registered by supernative/core's provider. It is
         // the element layer's own, not mobile's: one process gets one
         // precompiler, and a desktop-only app needs it as much as this one
         // does. Chrome element types are contributed above, and the
         // precompiler picks them up because it reads the registry at first
         // compile rather than at boot.
 
-        // `Route::native()` itself belongs to supanative/core now — the macro is
+        // `Route::native()` itself belongs to supernative/core now — the macro is
         // registered there and records the path → component mapping in the
         // shared ScreenRegistry, so a screen declared in routes/web.php is
         // reachable from a desktop window as well as from this runloop.
@@ -876,7 +876,7 @@ class NativeServiceProvider extends PackageServiceProvider
      * The element layer is split across two packages, and the registry is
      * where the seam shows:
      *
-     *   supanative/core → the platform-neutral primitives (layout, text,
+     *   supernative/core → the platform-neutral primitives (layout, text,
      *                     image, pressable, canvas, shapes, the side-nav
      *                     family), registered by CoreServiceProvider
      *   this package    → the mobile chrome that reaches for Platform /

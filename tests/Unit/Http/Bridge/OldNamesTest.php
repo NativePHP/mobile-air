@@ -2,10 +2,10 @@
 
 use Native\Mobile\Http\Bridge\BridgeDispatcher;
 use Native\Mobile\Http\Bridge\RequestBodyParser;
-use SupaNative\Core\Http\Bridge\RequestBodyParser as CoreRequestBodyParser;
+use SuperNative\Core\Http\Bridge\RequestBodyParser as CoreRequestBodyParser;
 use Symfony\Component\Process\Process;
 
-// The classes that read a request body live in supanative/core
+// The classes that read a request body live in supernative/core
 // now, and their old names are aliases. BridgeDispatcher is
 // still mobile's own, as the shells call it by its name.
 
@@ -23,5 +23,5 @@ it('passes a type check on an old name nothing asked for, once another old name 
     $process = new Process([PHP_BINARY, '-r', "require {$autoload}; \$parsed = (new Native\\Mobile\\Http\\Bridge\\RequestBodyParser)->parse('POST', 'application/x-www-form-urlencoded', 'a=1'); echo (fn (Native\\Mobile\\Http\\Bridge\\ParsedBody \$body) => \$body::class)(\$parsed);"]);
     $process->mustRun();
 
-    expect($process->getOutput())->toBe('SupaNative\Core\Http\Bridge\ParsedBody');
+    expect($process->getOutput())->toBe('SuperNative\Core\Http\Bridge\ParsedBody');
 });

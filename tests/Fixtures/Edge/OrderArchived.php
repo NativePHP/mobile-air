@@ -2,7 +2,7 @@
 
 namespace Tests\Fixtures\Edge;
 
-use SupaNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
 
 /**
  * A marked event that names the marker as core has it, where every

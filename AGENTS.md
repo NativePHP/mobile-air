@@ -11,7 +11,7 @@ If you change it, change all three in the same sitting and keep them identical.
 ## The goal
 
 We are moving the platform-neutral half of `nativephp/mobile` into NativePHP/core
-(package `supanative/core`, namespace `SupaNative\Core\`). Desktop (`supanative/desktop`)
+(package `supernative/core`, namespace `SuperNative\Core\`). Desktop (`supernative/desktop`)
 is built on top of core. It runs on macOS today, and Windows and Linux come later.
 
 Mobile has to keep working the whole way through. A mobile app, `nativephp/mobile-ui` and
@@ -22,24 +22,24 @@ only works after changing one of them, the extraction is wrong.
 
 These repos expect to sit side by side in one parent folder (usually `~/Projects`),
 because several of them find each other through Composer path repositories like
-`../supanative-core`.
+`../supernative-core`.
 
 | Repo | Usual local folder | Branch that matters | Package | What it is |
 |---|---|---|---|---|
-| NativePHP/core | `supanative-core` | `main` | `supanative/core` | The shared layer. |
+| NativePHP/core | `supernative-core` | `main` | `supernative/core` | The shared layer. |
 | NativePHP/mobile-air | `nativephp-mobile-air` | `refactor/extract-edge-to-core` | `nativephp/mobile` | Mobile, rebuilt on core. `main` is the released mobile package and keeps moving. |
-| NativePHP/desktop-air | `nativephp-desktop-shell` | `main` | `supanative/desktop` | The desktop package, with the macOS shell in `resources/mac`. |
+| NativePHP/desktop-air | `nativephp-desktop-shell` | `main` | `supernative/desktop` | The desktop package, with the macOS shell in `resources/mac`. |
 | super-native | `super-native` | `desktop` | (an app) | The testbed app. Requires all of the above so one app runs on iOS, Android and macOS. |
 | NativePHP/php-bin-mobile | | `feat/surfaces-phase1` | | The embedded PHP libraries. Multi-window support is on this branch until it merges into `main`. |
 | nativephp/mobile-ui | | `feat/macos-renderers` | `nativephp/mobile-ui` | The UI components. This branch adds the macOS renderers. |
 
 How they are wired today:
 
-- mobile-air's refactor branch requires `supanative/core` from the path `../supanative-core`,
+- mobile-air's refactor branch requires `supernative/core` from the path `../supernative-core`,
   symlinked. Whatever branch is checked out in that folder is the core mobile runs against.
-- desktop-air requires `supanative/core` from GitHub. To test it against a local core, run
-  `composer config repositories.core-local path ../supanative-core` and
-  `composer update supanative/core`. Don't commit that change to `composer.json`.
+- desktop-air requires `supernative/core` from GitHub. To test it against a local core, run
+  `composer config repositories.core-local path ../supernative-core` and
+  `composer update supernative/core`. Don't commit that change to `composer.json`.
 - super-native takes core and desktop as path repos, mobile as
   `dev-refactor/extract-edge-to-core` from GitHub, and mobile-ui from `packages/`.
 - The published PHP binaries don't support multiple windows yet. Until they do, install the
@@ -180,7 +180,7 @@ sync", however many syncs there have been.
 
 - **Main changed a file that moved to core.** The merge stops with
   `CONFLICT (modify/delete)`, because the file is deleted on the refactor branch. Keep it
-  deleted, then port main's change into core by hand under `SupaNative\Core\`. Keeping the
+  deleted, then port main's change into core by hand under `SuperNative\Core\`. Keeping the
   deletion without the port loses the change, and nothing else warns you. Main's tests for
   it usually merge cleanly into mobile's `tests/` and run against core through the aliases,
   so a missed port often shows up as a failing test. Not every change comes with a test, so
@@ -215,11 +215,11 @@ sync", however many syncs there have been.
 
 - In mobile-air, on `refactor/extract-edge-to-core` itself, run `git merge origin/main`. No
   sync branch. Don't push yet.
-- Do the core half on its own branch in `../supanative-core`, so mobile runs against it.
+- Do the core half on its own branch in `../supernative-core`, so mobile runs against it.
 
 **5. Run the tests.**
 
-- mobile-air, with `../supanative-core` on the core branch: `composer test`.
+- mobile-air, with `../supernative-core` on the core branch: `composer test`.
 - mobile-air `main` in a separate clone or worktree with its own `composer install`:
   `composer test`. A test that passes on `main` and fails after the merge is a regression
   from the extraction. A test that fails on both is not the sync's to fix; mention it.
@@ -262,8 +262,8 @@ were working in when you made it.
   "Facades from a task" in its `docs/api/async-tasks.md` and "Facades from a job" in its
   `docs/api/queues.md`.
 - Don't edit `nativephp/mobile-ui` to make an extraction work. Fix it on our side.
-- Package names are still `supanative/*`. Whether they become `nativephp/*` is an open
-  question, so don't rename anything in passing.
+- The packages are `supernative/core` and `supernative/desktop`, and their namespaces
+  `SuperNative\Core\` and `SuperNative\Desktop\`. Don't rename them in passing.
 - Keep facts that go stale (open PR numbers, counts) out of this file. Give the command that
   works them out instead.
 

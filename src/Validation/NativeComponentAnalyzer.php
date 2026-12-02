@@ -5,7 +5,7 @@ namespace Native\Mobile\Validation;
 use Illuminate\Filesystem\Filesystem;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Support\PathHelper;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
 
 class NativeComponentAnalyzer
 {

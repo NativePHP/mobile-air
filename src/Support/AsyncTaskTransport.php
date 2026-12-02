@@ -6,7 +6,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
 use Native\Mobile\Events\Async\AsyncTaskFinished;
-use SupaNative\Core\Support\AsyncTaskSeal;
+use SuperNative\Core\Support\AsyncTaskSeal;
 use Symfony\Component\Process\Process;
 
 /**

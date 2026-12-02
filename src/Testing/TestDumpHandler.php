@@ -2,7 +2,7 @@
 
 namespace Native\Mobile\Testing;
 
-use SupaNative\Core\Edge\NativeDumpException;
+use SuperNative\Core\Edge\NativeDumpException;
 use Symfony\Component\VarDumper\Cloner\VarCloner;
 use Symfony\Component\VarDumper\Dumper\CliDumper;
 use Symfony\Component\VarDumper\VarDumper;

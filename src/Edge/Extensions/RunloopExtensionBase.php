@@ -5,7 +5,7 @@ namespace Native\Mobile\Edge\Extensions;
 use Closure;
 use Native\Mobile\Edge\Contracts\RunloopExtension;
 use Native\Mobile\Edge\NativeComponent;
-use SupaNative\Core\Edge\Enums\ActionSource;
+use SuperNative\Core\Edge\Enums\ActionSource;
 
 /** A RunloopExtension that does nothing. Override the hooks you need. */
 abstract class RunloopExtensionBase implements RunloopExtension

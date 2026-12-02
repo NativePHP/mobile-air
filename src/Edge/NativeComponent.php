@@ -13,19 +13,19 @@ use Native\Mobile\Edge\Contracts\RunloopExtension;
 use Native\Mobile\Facades\System as SystemFacade;
 use Native\Mobile\Support\GlobalEventTransport;
 use Native\Mobile\System;
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
-use SupaNative\Core\Edge\NativeDumpException;
-use SupaNative\Core\Edge\TailwindParser;
-use SupaNative\Core\Edge\Transition;
-use SupaNative\Core\Edge\TreeObservers;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeDumpException;
+use SuperNative\Core\Edge\TailwindParser;
+use SuperNative\Core\Edge\Transition;
+use SuperNative\Core\Edge\TreeObservers;
 
 /**
  * The mobile screen base — what an app's `class Dashboard extends
  * NativeComponent` actually extends.
  *
  * Almost all of what used to be here is now in
- * `SupaNative\Core\Edge\NativeComponent`: the render pass, the `#[Computed]` /
+ * `SuperNative\Core\Edge\NativeComponent`: the render pass, the `#[Computed]` /
  * `#[Poll]` / `#[Lazy]` / `#[On]` machinery, event dispatch, nested child
  * components, the failure and `dd()` overlays. What stayed is what only makes
  * sense on a phone, gathered into five traits by concern, plus the
@@ -137,7 +137,7 @@ abstract class NativeComponent extends CoreNativeComponent
      * Keep core's Tailwind parser in step with the detected platform.
      *
      * The parser used to call [Platform::current()] itself on every class
-     * it parsed. It can't any more — it lives in supanative/core now, and
+     * it parsed. It can't any more — it lives in supernative/core now, and
      * platform detection is a native-bridge round trip that only this
      * package knows how to make. So the parser holds an injected string and
      * mobile pushes to it: once at service-provider boot, and again at the

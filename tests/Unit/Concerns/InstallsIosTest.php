@@ -5,7 +5,7 @@ namespace Tests\Unit\Concerns;
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Concerns\InstallsIos;
 use Orchestra\Testbench\TestCase;
-use SupaNative\Core\Support\CaBundle;
+use SuperNative\Core\Support\CaBundle;
 
 class InstallsIosTest extends TestCase
 {

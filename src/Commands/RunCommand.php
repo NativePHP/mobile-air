@@ -13,7 +13,7 @@ use Native\Mobile\Plugins\PluginRegistry;
 use Native\Mobile\Support\InstalledBinaries;
 use Native\Mobile\Support\PhpBinaries;
 use Native\Mobile\Support\PhpVersions;
-use SupaNative\Core\Concerns\ManagesWatchman;
+use SuperNative\Core\Concerns\ManagesWatchman;
 
 use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;

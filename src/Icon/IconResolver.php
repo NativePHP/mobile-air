@@ -3,7 +3,7 @@
 namespace Native\Mobile\Icon;
 
 use Native\Mobile\Facades\System;
-use SupaNative\Core\Platform as RenderPlatform;
+use SuperNative\Core\Platform as RenderPlatform;
 
 /**
  * Stateless helper that resolves a `(name, ios, android)` triple to the
@@ -62,7 +62,7 @@ use SupaNative\Core\Platform as RenderPlatform;
  * the truth and in a test it is the seam `Native::test(..., platform: 'ios')`
  * sets. It only knows how to say `ios`, `android` or "don't know", so on a
  * Mac it says "don't know". The
- * declared platform from `supanative/core` answers then: every shell exports
+ * declared platform from `supernative/core` answers then: every shell exports
  * `NATIVEPHP_PLATFORM` before the interpreter starts, so `macos` is available
  * without a bridge round-trip and without this class having to know how a Mac
  * might be detected.

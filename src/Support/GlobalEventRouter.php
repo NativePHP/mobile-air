@@ -4,11 +4,11 @@ namespace Native\Mobile\Support;
 
 use Illuminate\Contracts\Container\Container;
 use Native\Mobile\Edge\NativeComponent;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
-use SupaNative\Core\Contracts\RoutesGlobalEvents;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Contracts\RoutesGlobalEvents;
 
 /**
- * The answers of this package to the dispatcher of supanative/core, about an
+ * The answers of this package to the dispatcher of supernative/core, about an
  * event marked BroadcastsGlobally that PHP fires with event(): whether it
  * crosses to the main lane, and which screen gets it once it is there.
  *

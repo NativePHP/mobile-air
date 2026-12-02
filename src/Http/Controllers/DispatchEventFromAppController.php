@@ -9,8 +9,8 @@ use Native\Mobile\Support\NativeCallbacks;
 use Native\Mobile\Support\NativeEventSignature;
 use ReflectionClass;
 use ReflectionFunction;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
-use SupaNative\Core\Support\GlobalEventDispatcher;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Support\GlobalEventDispatcher;
 
 class DispatchEventFromAppController
 {

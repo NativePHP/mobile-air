@@ -2,9 +2,9 @@
 
 namespace Native\Mobile\Edge\Elements;
 
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\Elements\Pressable;
-use SupaNative\Core\Edge\Elements\Text;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\Elements\Pressable;
+use SuperNative\Core\Edge\Elements\Text;
 
 /**
  * Floating action button — `<native:fab icon="add" @tap="create" />`.

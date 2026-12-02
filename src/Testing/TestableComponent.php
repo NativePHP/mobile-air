@@ -15,12 +15,12 @@ use Native\Mobile\Support\NativeCallbacks;
 use Native\Mobile\System;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\TestCase;
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\Enums\ActionSource;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
-use SupaNative\Core\Edge\NativeDumpException;
-use SupaNative\Core\Edge\TailwindParser;
-use SupaNative\Core\Edge\Transition;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\Enums\ActionSource;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeDumpException;
+use SuperNative\Core\Edge\TailwindParser;
+use SuperNative\Core\Edge\Transition;
 
 /**
  * Livewire-style test harness for NativeComponent screens.

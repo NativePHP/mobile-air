@@ -3,7 +3,7 @@
 namespace Tests\Fixtures\Edge;
 
 use Native\Mobile\Events\Concerns\BroadcastsGlobally as OldMarker;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
 
 /**
  * A marked event that names both the old name of this package

@@ -5,7 +5,7 @@ namespace Tests\Unit;
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Support\BundleExclusions;
 use Native\Mobile\Support\BundleFileManager;
-use SupaNative\Core\Support\CaBundle;
+use SuperNative\Core\Support\CaBundle;
 use Tests\TestCase;
 
 class BundleFileManagerTest extends TestCase
@@ -63,7 +63,7 @@ class BundleFileManagerTest extends TestCase
             $files
         );
 
-        $this->assertContains('vendor/supanative/core/resources/cacert.pem', $files);
+        $this->assertContains('vendor/supernative/core/resources/cacert.pem', $files);
 
         // The entry above names core's file by hand, so a move in core fails here.
         $this->assertStringEndsWith('/resources/cacert.pem', CaBundle::path());

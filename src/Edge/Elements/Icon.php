@@ -6,8 +6,8 @@ use Native\Mobile\Icon\AndroidSymbol;
 use Native\Mobile\Icon\IconResolver;
 use Native\Mobile\Icon\IosSymbol;
 use Native\Mobile\Icon\WindowsSymbol;
-use SupaNative\Core\Edge\CallbackRegistry;
-use SupaNative\Core\Edge\Element;
+use SuperNative\Core\Edge\CallbackRegistry;
+use SuperNative\Core\Edge\Element;
 
 class Icon extends Element
 {

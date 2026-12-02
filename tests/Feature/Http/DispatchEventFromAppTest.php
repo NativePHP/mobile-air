@@ -5,7 +5,7 @@ use Native\Mobile\Events\Camera\PhotoCancelled;
 use Native\Mobile\Events\Camera\PhotoTaken;
 use Native\Mobile\Events\Contracts\DispatchableFromNative;
 use Native\Mobile\Support\NativeCallbacks;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
 use Tests\Fixtures\Edge\OrderArchived;
 
 it('accepts the takenAt and location keys the camera sends with PhotoTaken', function () {

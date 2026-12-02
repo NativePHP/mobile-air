@@ -10,15 +10,15 @@ use Native\Mobile\Support\GlobalEventTransport;
 use Native\Mobile\Support\Lane;
 use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
-use SupaNative\Core\Support\GlobalEventDispatcher;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Support\GlobalEventDispatcher;
 use Symfony\Component\Process\Process;
 use Tests\Fixtures\Edge\GlobalEventsScreen;
 use Tests\Fixtures\Edge\OrderArchived;
 use Tests\Fixtures\Edge\OrderReturned;
 use Tests\Fixtures\Edge\OrderShipped;
 
-// The marker and the dispatcher live in supanative/core. The old name of
+// The marker and the dispatcher live in supernative/core. The old name of
 // the marker is an interface of this package that extends core's, and
 // the old name of the dispatcher is an alias of the class in core.
 
@@ -117,7 +117,7 @@ it('marks an event whose class names the old name, when that class is the first 
         sort($interfaces);
 
         return [
-            'by the name in core' => $event instanceof SupaNative\Core\Contracts\BroadcastsGlobally,
+            'by the name in core' => $event instanceof SuperNative\Core\Contracts\BroadcastsGlobally,
             'by the old name' => $event instanceof Native\Mobile\Events\Concerns\BroadcastsGlobally,
             'interfaces' => $interfaces,
         ];

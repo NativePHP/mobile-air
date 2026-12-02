@@ -11,7 +11,7 @@ use Native\Mobile\PendingAsyncTask;
 use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskTransport;
 use Native\Mobile\Support\NativeCallbacks;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
 
 /**
  * Background PHP work whose result comes back to the screen that asked for it.

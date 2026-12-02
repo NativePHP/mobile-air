@@ -5,7 +5,7 @@ use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Testing\Native;
 use Native\Mobile\Testing\TestableComponent;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
 use Tests\Fixtures\Edge\MemoClosureChild;
 use Tests\Fixtures\Edge\MemoHostScreen;
 use Tests\Fixtures\Edge\MemoItem;

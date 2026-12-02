@@ -15,9 +15,9 @@ use Native\Mobile\Edge\Layouts\Builders\NavBarOptions;
 use Native\Mobile\Edge\Layouts\Builders\TabBar;
 use Native\Mobile\Edge\Layouts\Builders\TabBarOptions;
 use Native\Mobile\Edge\Layouts\NativeLayout;
-use SupaNative\Core\Edge\Element;
-use SupaNative\Core\Edge\Elements\Column;
-use SupaNative\Core\Edge\Elements\Stack;
+use SuperNative\Core\Edge\Element;
+use SuperNative\Core\Edge\Elements\Column;
+use SuperNative\Core\Edge\Elements\Stack;
 
 /**
  * Everything a phone puts *around* a screen: nav bars, tab bars, a search
@@ -26,7 +26,7 @@ use SupaNative\Core\Edge\Elements\Stack;
  * steer it.
  *
  * This is the single biggest reason NativeComponent could not simply move to
- * supanative/core whole. Every method below reaches for something only a
+ * supernative/core whole. Every method below reaches for something only a
  * mobile app has: NavBar / TabBar builders, a NativeLayout, the
  * `native_root_stack` / `native_root_tabs` sentinels that iOS turns into a
  * NavigationStack and Android into a Scaffold. `wrapWithChrome()` overrides

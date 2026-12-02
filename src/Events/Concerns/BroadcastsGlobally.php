@@ -68,4 +68,4 @@ use Native\Mobile\Events\Contracts\DispatchableFromNative;
  * `/_native/api/events` endpoint accepts it without a separate opt-in, and an
  * app's own global events keep working there with no change.
  */
-interface BroadcastsGlobally extends \SupaNative\Core\Contracts\BroadcastsGlobally, DispatchableFromNative {}
+interface BroadcastsGlobally extends \SuperNative\Core\Contracts\BroadcastsGlobally, DispatchableFromNative {}

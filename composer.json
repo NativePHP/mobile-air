@@ -35,7 +35,7 @@
         "endroid/qr-code": "^6.0.9",
         "react/datagram": "^1.10",
         "spatie/laravel-package-tools": "^1.14.0",
-        "supanative/core": "*@dev"
+        "supernative/core": "*@dev"
     },
     "require-dev": {
         "larastan/larastan": "^3.0",
@@ -104,7 +104,7 @@
     "repositories": {
         "core": {
             "type": "path",
-            "url": "../supanative-core",
+            "url": "../supernative-core",
             "options": {
                 "symlink": true
             }

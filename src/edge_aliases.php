@@ -1,53 +1,53 @@
 <?php
 
 /**
- * Back-compat aliases for namespaces that moved into `supanative/core`.
+ * Back-compat aliases for namespaces that moved into `supernative/core`.
  * ====================================================================
  *
  * WHAT
  * ----
  * The platform-neutral half of the Edge layer moved out of this package into
- * `supanative/core`, under three prefixes:
+ * `supernative/core`, under three prefixes:
  *
- *     Native\Mobile\Edge\Element             → SupaNative\Core\Edge\Element
- *     Native\Mobile\Edge\CallbackRegistry    → SupaNative\Core\Edge\CallbackRegistry
- *     Native\Mobile\Edge\Elements\Column     → SupaNative\Core\Edge\Elements\Column
+ *     Native\Mobile\Edge\Element             → SuperNative\Core\Edge\Element
+ *     Native\Mobile\Edge\CallbackRegistry    → SuperNative\Core\Edge\CallbackRegistry
+ *     Native\Mobile\Edge\Elements\Column     → SuperNative\Core\Edge\Elements\Column
  *     ... and ~60 more, mirroring the same subdirectory layout
- *     Native\Mobile\Attributes\Computed      → SupaNative\Core\Attributes\Computed
- *     Native\Mobile\Support\NativeCallbacks  → SupaNative\Core\Support\NativeCallbacks
+ *     Native\Mobile\Attributes\Computed      → SuperNative\Core\Attributes\Computed
+ *     Native\Mobile\Support\NativeCallbacks  → SuperNative\Core\Support\NativeCallbacks
  *
  * The platform-neutral half of `native:watch` followed it, for the same reason
  * and under two more prefixes:
  *
- *     Native\Mobile\Concerns\ManagesWatchman        → SupaNative\Core\Concerns\ManagesWatchman
- *     Native\Mobile\Concerns\ManagesPollingWatcher  → SupaNative\Core\Concerns\ManagesPollingWatcher
- *     Native\Mobile\Support\Watch\WatchConsole      → SupaNative\Core\Support\Watch\WatchConsole
- *     Native\Mobile\Exceptions\WatchPromptCancelled → SupaNative\Core\Exceptions\WatchPromptCancelled
+ *     Native\Mobile\Concerns\ManagesWatchman        → SuperNative\Core\Concerns\ManagesWatchman
+ *     Native\Mobile\Concerns\ManagesPollingWatcher  → SuperNative\Core\Concerns\ManagesPollingWatcher
+ *     Native\Mobile\Support\Watch\WatchConsole      → SuperNative\Core\Support\Watch\WatchConsole
+ *     Native\Mobile\Exceptions\WatchPromptCancelled → SuperNative\Core\Exceptions\WatchPromptCancelled
  *
  * The event dispatcher came after that, and it changed
  * folder on the way, so no prefix can cover it, and
  * the autoloader below has it by its whole name:
  *
- *     Native\Mobile\Events\GlobalEventDispatcher → SupaNative\Core\Support\GlobalEventDispatcher
+ *     Native\Mobile\Events\GlobalEventDispatcher → SuperNative\Core\Support\GlobalEventDispatcher
  *
  * The request body classes came next, under a prefix of
  * their own. BridgeDispatcher stays here, as all the
  * shells call it by name, and the probe skips it:
  *
- *     Native\Mobile\Http\Bridge\RequestBodyParser → SupaNative\Core\Http\Bridge\RequestBodyParser
+ *     Native\Mobile\Http\Bridge\RequestBodyParser → SuperNative\Core\Http\Bridge\RequestBodyParser
  *     ... and the rest of `Http\Bridge` but BridgeDispatcher
  *
  * The thermal enum came next. It sits at the root of the
  * namespace, beside no prefix, so it is listed whole,
  * and it is aliased right away, as the file loads:
  *
- *     Native\Mobile\ThermalState → SupaNative\Core\ThermalState
+ *     Native\Mobile\ThermalState → SuperNative\Core\ThermalState
  *
  * PhpVersions, which picks the PHP minor an app bundles,
  * came last. `Support` is a prefix already, so it has
  * no entry, nor a sweep, as no type ever names it:
  *
- *     Native\Mobile\Support\PhpVersions → SupaNative\Core\Support\PhpVersions
+ *     Native\Mobile\Support\PhpVersions → SuperNative\Core\Support\PhpVersions
  *
  * The marker `Events\Concerns\BroadcastsGlobally` moved to core as well, and
  * is not aliased here. The old name is an interface of this package which
@@ -160,7 +160,7 @@
  * each autoloader reaches for and then refuses the read — so the class is
  * never actually defined, and PHP dutifully carries on to the next autoloader.
  * That next autoloader is this one. Alias the name there and PHPStan concludes
- * `Native\Mobile\Edge\NavigationIntent` *is* `SupaNative\Core\Edge\
+ * `Native\Mobile\Edge\NavigationIntent` *is* `SuperNative\Core\Edge\
  * NavigationIntent`, at which point `NavigationIntent::EXIT_WEB` — a constant
  * only the subclass declares — is reported as undefined across the package.
  *
@@ -180,7 +180,7 @@
  *
  * WHEN THIS CAN GO
  * ----------------
- * When every consumer references the `SupaNative\Core\Edge\*` names
+ * When every consumer references the `SuperNative\Core\Edge\*` names
  * directly. In practice that means: mobile-ui released with new imports, the
  * `native:plugin` scaffold emitting new imports, a major version of this
  * package to hang the break off, and — because plugins are compiled into
@@ -219,18 +219,18 @@ spl_autoload_register(function (string $class) use ($nativePhpMobileOwnsClass): 
     // back through reflection, which resolves the literal name) nor a
     // static-only support class ever does.
     $prefixes = [
-        'Native\\Mobile\\Edge\\' => 'SupaNative\\Core\\Edge\\',
-        'Native\\Mobile\\Attributes\\' => 'SupaNative\\Core\\Attributes\\',
-        'Native\\Mobile\\Support\\' => 'SupaNative\\Core\\Support\\',
-        'Native\\Mobile\\Concerns\\' => 'SupaNative\\Core\\Concerns\\',
-        'Native\\Mobile\\Exceptions\\' => 'SupaNative\\Core\\Exceptions\\',
-        'Native\\Mobile\\Http\\Bridge\\' => 'SupaNative\\Core\\Http\\Bridge\\',
+        'Native\\Mobile\\Edge\\' => 'SuperNative\\Core\\Edge\\',
+        'Native\\Mobile\\Attributes\\' => 'SuperNative\\Core\\Attributes\\',
+        'Native\\Mobile\\Support\\' => 'SuperNative\\Core\\Support\\',
+        'Native\\Mobile\\Concerns\\' => 'SuperNative\\Core\\Concerns\\',
+        'Native\\Mobile\\Exceptions\\' => 'SuperNative\\Core\\Exceptions\\',
+        'Native\\Mobile\\Http\\Bridge\\' => 'SuperNative\\Core\\Http\\Bridge\\',
 
         // A whole name and not a prefix, as this class changed folder as well.
-        'Native\\Mobile\\Events\\GlobalEventDispatcher' => 'SupaNative\\Core\\Support\\GlobalEventDispatcher',
+        'Native\\Mobile\\Events\\GlobalEventDispatcher' => 'SuperNative\\Core\\Support\\GlobalEventDispatcher',
 
         // A whole name as well, as no prefix here covers the namespace's root.
-        'Native\\Mobile\\ThermalState' => 'SupaNative\\Core\\ThermalState',
+        'Native\\Mobile\\ThermalState' => 'SuperNative\\Core\\ThermalState',
     ];
 
     $oldPrefix = null;

@@ -10,16 +10,16 @@ use Native\Mobile\Support\GlobalEventRouter;
 use Native\Mobile\Support\Lane;
 use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
-use SupaNative\Core\Contracts\RoutesGlobalEvents;
-use SupaNative\Core\Platform;
-use SupaNative\Core\Support\GlobalEventDispatcher;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Contracts\RoutesGlobalEvents;
+use SuperNative\Core\Platform;
+use SuperNative\Core\Support\GlobalEventDispatcher;
 use Tests\Fixtures\Edge\GlobalEventsScreen;
 use Tests\Fixtures\Edge\OrderDelivered;
 use Tests\Fixtures\Edge\OrderPacked;
 use Tests\Fixtures\Edge\OrderShipped;
 
-// The dispatcher of supanative/core, which asks the platform package two
+// The dispatcher of supernative/core, which asks the platform package two
 // things through RoutesGlobalEvents. What mobile answers is tested in
 // BroadcastsGloballyTest and in BroadcastsGloballyAcrossLanesTest.
 

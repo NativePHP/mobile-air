@@ -4,7 +4,7 @@ namespace Tests\Unit\Concerns;
 
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Concerns\PreparesBuild;
-use SupaNative\Core\Support\CaBundle;
+use SuperNative\Core\Support\CaBundle;
 use Tests\TestCase;
 
 class PreparesBuildCaBundleTest extends TestCase

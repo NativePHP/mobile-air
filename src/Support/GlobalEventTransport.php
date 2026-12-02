@@ -3,7 +3,7 @@
 namespace Native\Mobile\Support;
 
 use Illuminate\Support\Facades\Log;
-use SupaNative\Core\Contracts\BroadcastsGlobally;
+use SuperNative\Core\Contracts\BroadcastsGlobally;
 
 /**
  * Carries an event marked BroadcastsGlobally from the lane that fired it to

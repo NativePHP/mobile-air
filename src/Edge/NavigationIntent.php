@@ -2,7 +2,7 @@
 
 namespace Native\Mobile\Edge;
 
-use SupaNative\Core\Edge\NavigationIntent as CoreNavigationIntent;
+use SuperNative\Core\Edge\NavigationIntent as CoreNavigationIntent;
 
 /**
  * The two intent types that exist only because a mobile app is a native shell

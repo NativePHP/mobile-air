@@ -8,7 +8,7 @@ use Native\Mobile\Edge\Exceptions\RemoteActionNotAllowedException;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Testing\Native;
 use Native\Mobile\Testing\TestableComponent;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
 use Tests\Fixtures\Edge\ActionPipelineChild;
 use Tests\Fixtures\Edge\ActionPipelineScreen;
 

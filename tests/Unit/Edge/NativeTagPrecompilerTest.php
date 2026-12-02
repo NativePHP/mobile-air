@@ -75,7 +75,7 @@ it('reads a compiled file again in each native render, and on every call outside
 // package's alias of it, which is the same class here but not in an app
 // holding a released (pre-extraction) mobile, nor in a desktop-only app
 // where the alias doesn't exist at all.
-$collector = '\\SupaNative\\Core\\Edge\\NativeElementCollector';
+$collector = '\\SuperNative\\Core\\Edge\\NativeElementCollector';
 
 // Every native compile is prefixed with the compiled-view marker, so the
 // render path can detect (and recompile) views cached by a web compile.
@@ -424,7 +424,7 @@ it('has fully removed the Gen-B Edge bridge classes', function () {
  * ---------------------------------------------------------
  * `<top-bar>` compiles like `<native:top-bar>` only because `top_bar` is in
  * ElementRegistry when the precompiler builds its allowlist. The precompiler
- * is now constructed by supanative/core's provider, which — being this
+ * is now constructed by supernative/core's provider, which — being this
  * package's dependency — boots BEFORE the chrome types below are registered.
  * So the allowlist is read at first compile, not at construction.
  *

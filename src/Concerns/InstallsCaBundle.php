@@ -3,7 +3,7 @@
 namespace Native\Mobile\Concerns;
 
 use Illuminate\Support\Facades\File;
-use SupaNative\Core\Support\CaBundle;
+use SuperNative\Core\Support\CaBundle;
 
 /**
  * Core keeps the CA bundle PHP uses for HTTPS current. The install

@@ -8,7 +8,7 @@ use Native\Mobile\Events\Concerns\BroadcastsGlobally;
 use Native\Mobile\Events\Device\ThermalStateChanged;
 use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\ThermalState;
-use SupaNative\Core\ThermalState as CoreThermalState;
+use SuperNative\Core\ThermalState as CoreThermalState;
 use Symfony\Component\Process\Process;
 
 beforeEach(fn () => Device::forgetThermalState());
@@ -18,7 +18,7 @@ afterEach(function () {
     FakeBridge::disable();
 });
 
-// The enum lives in supanative/core now, and its old name
+// The enum lives in supernative/core now, and its old name
 // is an alias, made as mobile's autoload file runs, so
 // all the tests in this file run through the alias.
 
@@ -31,7 +31,7 @@ describe('The old name', function () {
     it('takes a case of the enum in core where it is the type, in a PHP that never named it', function () {
         $autoload = var_export(dirname(__DIR__, 3).'/vendor/autoload.php', true);
 
-        $process = new Process([PHP_BINARY, '-r', "require {$autoload}; echo (fn (Native\\Mobile\\ThermalState \$state) => \$state->value)(SupaNative\\Core\\ThermalState::Hot);"]);
+        $process = new Process([PHP_BINARY, '-r', "require {$autoload}; echo (fn (Native\\Mobile\\ThermalState \$state) => \$state->value)(SuperNative\\Core\\ThermalState::Hot);"]);
         $process->mustRun();
 
         expect($process->getOutput())->toBe('hot');

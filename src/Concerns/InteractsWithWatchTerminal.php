@@ -10,7 +10,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  *
  * The terminal itself — the sticky footer, the key legend, the screen picker
  * behind `L` — is not mobile's, and moved to
- * [\SupaNative\Core\Concerns\InteractsWithWatchTerminal] when desktop grew a
+ * [\SuperNative\Core\Concerns\InteractsWithWatchTerminal] when desktop grew a
  * watcher of its own. `native:watch ios` and `native:watch mac` are the same
  * command doing the same job and they should not look different in the terminal
  * for no better reason than having been written twice.
@@ -24,7 +24,7 @@ use Symfony\Component\Console\Output\OutputInterface;
  */
 trait InteractsWithWatchTerminal
 {
-    use \SupaNative\Core\Concerns\InteractsWithWatchTerminal;
+    use \SuperNative\Core\Concerns\InteractsWithWatchTerminal;
 
     protected function watchTerminalOutput(): OutputInterface
     {

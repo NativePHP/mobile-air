@@ -3,7 +3,7 @@
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\Elements\Column;
 use Native\Mobile\Edge\NativeComponent;
-use SupaNative\Core\Edge\NativeComponent as CoreNativeComponent;
+use SuperNative\Core\Edge\NativeComponent as CoreNativeComponent;
 use Tests\Fixtures\Edge\PollScreen;
 
 /*
