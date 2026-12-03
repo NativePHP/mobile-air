@@ -9,6 +9,8 @@ use Native\Mobile\Edge\Layouts\Builders\NavBar;
 use Native\Mobile\Edge\Layouts\Builders\Tab;
 use Native\Mobile\Edge\Layouts\Builders\TabBar;
 use Native\Mobile\Testing\Native;
+use Tests\Fixtures\Edge\ChromeSlotsScreen;
+use Tests\Fixtures\Edge\ChromeSlotsTabsScreen;
 use Tests\Fixtures\Edge\ChromeTabsLayout;
 use Tests\Fixtures\Edge\CustomTopBarScreen;
 use Tests\Fixtures\Edge\FabScreen;
@@ -295,6 +297,36 @@ it('hoists an inline bottom-nav into a NativeRootTabs with no layout at all', fu
         ->assertElement('native_root_tabs', fn (array $n) => ($n['props']['active_color'] ?? null) === '#FF0000')
         ->assertSee('Bottom nav body');
 });
+
+// ── Stable id for the screen content ────────────────
+
+it('keeps the screen content id when the number of top bar actions changes', function (string $screen) {
+    $test = Native::test($screen);
+    $before = $test->tree();
+    $after = $test->set('selecting', true)->tree();
+
+    $actions = fn (array $tree) => collect($tree['children'])->where('type', 'top_bar_action');
+
+    expect($actions($before))->toHaveCount(4)
+        ->and($actions($after))->toHaveCount(1)
+        ->and(collect($after['children'])->last()['id'])->toBe(collect($before['children'])->last()['id']);
+})->with([
+    'stack' => [ChromeSlotsScreen::class],
+    'tabs' => [ChromeSlotsTabsScreen::class],
+]);
+
+it('keeps the screen content id when a bottom bar comes and goes', function (string $screen) {
+    $test = Native::test($screen);
+    $without = $test->tree();
+    $with = $test->set('composing', true)->tree();
+
+    expect(collect($without['children'])->firstWhere('type', 'bottom_bar'))->toBeNull()
+        ->and(collect($with['children'])->firstWhere('type', 'bottom_bar'))->not->toBeNull()
+        ->and(collect($with['children'])->last()['id'])->toBe(collect($without['children'])->last()['id']);
+})->with([
+    'stack' => [ChromeSlotsScreen::class],
+    'tabs' => [ChromeSlotsTabsScreen::class],
+]);
 
 // ── Three-tier contract with a layout ───────────────
 
