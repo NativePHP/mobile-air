@@ -57,11 +57,17 @@ class TabBar
 
     private ?string $labelVisibility = null;
 
+    private ?int $labelMaxLines = null;
+
+    private ?float $labelMinScale = null;
+
     private bool $dark = false;
 
     private bool $minimizeOnScroll = false;
 
     private ?string $edgeBlur = null;
+
+    private bool $hideOnPush = true;
 
     private ?string $presentationIdentifier = null;
 
@@ -89,12 +95,15 @@ class TabBar
 
         $bar->dark = (bool) ($props['dark'] ?? false);
         $bar->labelVisibility = $props['label_visibility'] ?? null;
+        $bar->labelMaxLines = $props['label_max_lines'] ?? null;
+        $bar->labelMinScale = $props['label_min_scale'] ?? null;
         $bar->activeColor = $props['active_color'] ?? null;
         $bar->backgroundColor = $props['background_color'] ?? null;
         $bar->textColor = $props['text_color'] ?? null;
         $bar->font = $props['font_name'] ?? null;
         $bar->minimizeOnScroll = (bool) ($props['minimize_on_scroll'] ?? false);
         $bar->edgeBlur = $props['edge_blur'] ?? null;
+        $bar->hideOnPush = (bool) ($props['hide_on_push'] ?? true);
         $bar->presentationIdentifier = $props['tab_presentation_id'] ?? null;
         $bar->presentationConfiguration = $props['tab_presentation_configuration'] ?? null;
 
@@ -110,6 +119,17 @@ class TabBar
     public function add(Tab $tab): self
     {
         $this->tabs[] = $tab;
+
+        return $this;
+    }
+
+    /**
+     * Add a tab that is already an element, after the builder tabs. For
+     * callers that wire the element's callbacks themselves.
+     */
+    public function tabElement(BottomNavItem $item): self
+    {
+        $this->prebuiltTabElements[] = $item;
 
         return $this;
     }
@@ -184,6 +204,28 @@ class TabBar
         return $this;
     }
 
+    /**
+     * Android only. The most lines a label may wrap onto, between words: 1 by default.
+     */
+    public function labelMaxLines(int $lines): self
+    {
+        $this->labelMaxLines = max(1, $lines);
+
+        return $this;
+    }
+
+    /**
+     * Android only. How far labels may shrink together to fit before they're
+     * cut off, as a share of their size: 0.3 by default, and 1 never shrinks.
+     * Android never shrinks them below 0.1.
+     */
+    public function labelMinScale(float $scale): self
+    {
+        $this->labelMinScale = max(0.0, min(1.0, $scale));
+
+        return $this;
+    }
+
     public function dark(bool $dark = true): self
     {
         $this->dark = $dark;
@@ -215,6 +257,25 @@ class TabBar
     {
         $this->edgeBlur = BottomBar::edgeBlurStyle($style)
             ?? throw new InvalidArgumentException('A tab bar\'s edge blur is "soft", "hard" or "none".');
+
+        return $this;
+    }
+
+    /**
+     * Whether the bar hides on screens pushed inside a tab (a detail screen
+     * opened from a tab's root). By default the bar hides on pushed screens
+     * on both iOS and Android, and only false is sent to the renderers:
+     *
+     *   TabBar::make()->hideOnPush(false)   // keep the bar on pushed screens
+     *   TabBar::make()->hideOnPush()        // hide it on pushed screens
+     *
+     * Inline: `<native:bottom-nav :hide-on-push="false">`. A single screen
+     * can still override this with `tabBarOptions()->hidden()` (hide) or
+     * `->hidden(false)` (keep).
+     */
+    public function hideOnPush(bool $hide = true): self
+    {
+        $this->hideOnPush = $hide;
 
         return $this;
     }
@@ -289,8 +350,28 @@ class TabBar
      * matching tab wins. This is a superset of the previous
      * exact-match behavior.
      */
-    public function highlight(string $currentUrl): self
+    public function highlight(?string $currentUrl, ?string $tabId = null): self
     {
+        if ($tabId !== null && $tabId !== '') {
+            $matched = null;
+            foreach ([...$this->tabs, ...$this->prebuiltTabElements] as $tab) {
+                if ($matched === null && $tab->getId() === $tabId) {
+                    $matched = $tab;
+                }
+            }
+            if ($matched !== null) {
+                foreach ([...$this->tabs, ...$this->prebuiltTabElements] as $tab) {
+                    $tab->setActive($tab === $matched);
+                }
+
+                return $this;
+            }
+        }
+
+        if ($currentUrl === null || $currentUrl === '') {
+            return $this;
+        }
+
         // Respect an explicit choice: when this bar was reconstructed from
         // an inline `<native:bottom-nav>` and the blade already marks a tab
         // `active`, the dev decided — don't second-guess with URL matching.
@@ -348,6 +429,12 @@ class TabBar
         if ($this->labelVisibility !== null) {
             $attrs['labelVisibility'] = $this->labelVisibility;
         }
+        if ($this->labelMaxLines !== null) {
+            $attrs['labelMaxLines'] = $this->labelMaxLines;
+        }
+        if ($this->labelMinScale !== null) {
+            $attrs['labelMinScale'] = $this->labelMinScale;
+        }
         if ($this->activeColor !== null) {
             $attrs['activeColor'] = $this->activeColor;
         }
@@ -365,6 +452,9 @@ class TabBar
         }
         if ($this->edgeBlur !== null) {
             $attrs['edgeBlur'] = $this->edgeBlur;
+        }
+        if (! $this->hideOnPush) {
+            $attrs['hideOnPush'] = false;
         }
         if ($this->presentationIdentifier !== null) {
             $attrs['tabPresentationId'] = $this->presentationIdentifier;
@@ -409,6 +499,12 @@ class TabBar
         if ($this->labelVisibility !== null) {
             $attrs['labelVisibility'] = $this->labelVisibility;
         }
+        if ($this->labelMaxLines !== null) {
+            $attrs['labelMaxLines'] = $this->labelMaxLines;
+        }
+        if ($this->labelMinScale !== null) {
+            $attrs['labelMinScale'] = $this->labelMinScale;
+        }
         if ($this->activeColor !== null) {
             $attrs['activeColor'] = $this->activeColor;
         }
@@ -426,6 +522,9 @@ class TabBar
         }
         if ($this->edgeBlur !== null) {
             $attrs['edgeBlur'] = $this->edgeBlur;
+        }
+        if (! $this->hideOnPush) {
+            $attrs['hideOnPush'] = false;
         }
         if ($this->presentationIdentifier !== null) {
             $attrs['tabPresentationId'] = $this->presentationIdentifier;

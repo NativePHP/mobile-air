@@ -76,12 +76,23 @@ class NativeRootTabs extends Element
         if (isset($attrs['labelVisibility'])) {
             $this->props['label_visibility'] = $attrs['labelVisibility'];
         }
+        if (isset($attrs['labelMaxLines'])) {
+            $this->props['label_max_lines'] = (int) $attrs['labelMaxLines'];
+        }
+        if (isset($attrs['labelMinScale'])) {
+            $this->props['label_min_scale'] = (float) $attrs['labelMinScale'];
+        }
         if (isset($attrs['minimizeOnScroll'])) {
             $this->props['minimize_on_scroll'] = (bool) $attrs['minimizeOnScroll'];
         }
         $edgeBlur = BottomBar::edgeBlurStyle($attrs['edgeBlur'] ?? null);
         if ($edgeBlur !== null) {
             $this->props['edge_blur'] = $edgeBlur;
+        }
+        // Bar-level push behaviour (TabBar::hideOnPush()). Only sent when
+        // the app set it; renderers fall back to their platform default.
+        if (isset($attrs['hideOnPush'])) {
+            $this->props['hide_on_push'] = (bool) $attrs['hideOnPush'];
         }
         if (isset($attrs['tabPresentationId'])) {
             $this->props['tab_presentation_id'] = $attrs['tabPresentationId'];
@@ -130,6 +141,13 @@ class NativeRootTabs extends Element
         if (isset($attrs['stackDepth'])) {
             $this->props['stack_depth'] = (int) $attrs['stackDepth'];
         }
+        // The URI of every screen on the router stack, bottom first, one per
+        // line (props carry strings, not lists). iOS finds the owning tab's
+        // root in it, so a tab root it never drew can't leave the tab's stack
+        // padded with copies of the screen on top.
+        if (isset($attrs['stackUris'])) {
+            $this->props['stack_uris'] = implode("\n", array_map('strval', (array) $attrs['stackUris']));
+        }
 
         // Per-screen tab-bar overrides folded in by `wrapWithNativeChrome`.
         // `hide_tab_bar` is the explicit signal renderers use to hide the
@@ -137,6 +155,11 @@ class NativeRootTabs extends Element
         // URI-match heuristic.
         if (isset($attrs['hideTabBar'])) {
             $this->props['hide_tab_bar'] = (bool) $attrs['hideTabBar'];
+        }
+        // Per-screen keep: `tabBarOptions()->hidden(false)` keeps the bar on
+        // this screen even when it's pushed and the bar hides on push.
+        if (isset($attrs['showTabBar'])) {
+            $this->props['show_tab_bar'] = (bool) $attrs['showTabBar'];
         }
         // Per-screen nav-bar opt-out — hides the top toolbar for the
         // active destination while the NavigationStack itself survives.

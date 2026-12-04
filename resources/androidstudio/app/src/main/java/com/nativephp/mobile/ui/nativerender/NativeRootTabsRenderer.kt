@@ -50,21 +50,34 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -115,8 +128,13 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
     // analogue of iOS's `.safeAreaInset(.bottom)`.
     val bottomBarNode = node.children.firstOrNull { it.type == "bottom_bar" }
 
-    // Activeness flows from `BottomNavItem.active` (TabBar::highlight() set it).
-    val activeTabIdx = tabs.indexOfFirst { it.props.getBool("active") }.coerceAtLeast(0)
+    // Activeness flows from `tab_highlight` (TabBarOptions::highlight()) or
+    // `BottomNavItem.active` (TabBar::highlight() set it).
+    val tabHighlight = node.props.getString("tab_highlight", "")
+    val highlightedTabIdx = if (tabHighlight.isNotEmpty()) {
+        tabs.indexOfFirst { it.props.getString("id", "") == tabHighlight }.takeIf { it >= 0 }
+    } else null
+    val activeTabIdx = (highlightedTabIdx ?: tabs.indexOfFirst { it.props.getBool("active") }).coerceAtLeast(0)
 
     // Stable per-tab identity for the in-flight-navigation trackers below —
     // FlatBuffer node ids regenerate every publish, so use the PHP-side slug.
@@ -166,6 +184,11 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
         if (selection != activeTabIdx) selection = activeTabIdx
     }
 
+    // `TabBar::labelVisibility('labeled'|'selected'|'unlabeled')`, as on iOS.
+    val labelVisibility = node.props.getString("label_visibility", "labeled")
+    // `TabBar::labelMaxLines()` and `labelMinScale()`: Android only.
+    val labelMaxLines = node.props.getInt("label_max_lines", 1).coerceAtLeast(1)
+    val labelMinScale = node.props.getFloat("label_min_scale", 0.3f).coerceIn(0.1f, 1f)
     val activeColorArgb = node.props.getColor("active_color", 0)
     val textColorArgb = node.props.getColor("text_color", 0)
     val bgArgb = node.props.getColor("background_color", 0)
@@ -184,16 +207,74 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
     // even when the tab index doesn't change.
     val currentUri = node.props.getString("current_uri", "")
 
+    // Whether this screen was pushed inside the active tab (e.g. chats list
+    // → chat detail). Mirrors iOS, where the per-tab NavigationStack gives
+    // pushed levels a back button and `HideTabBarOnPushModifier` hides the
+    // tab bar. Same depth reconciliation as `PerTabNavigationCoordinator`:
+    // each tab remembers the router depth seen at its own URL (1 until
+    // learned), and a deeper `stack_depth` is a pushed level. A screen
+    // swapped in at the root depth (a cold deep link, a `replace()`)
+    // stays a root.
+    val stackDepth = node.props.getInt("stack_depth", 0)
+    val activeTabUrl = tabs.getOrNull(activeTabIdx)?.props?.getString("url", "").orEmpty()
+    val atTabRoot = activeTabUrl.isNotEmpty() && tabUriPath(currentUri) == tabUriPath(activeTabUrl)
+    val tabRootDepths = remember { mutableStateMapOf<String, Int>() }
+    SideEffect {
+        if (atTabRoot && stackDepth > 0) tabRootDepths[activeTabId] = stackDepth
+    }
+    val isPushed = !atTabRoot && stackDepth > (tabRootDepths[activeTabId] ?: 1)
+    // `TabBar::hideOnPush()`: unset hides the bar on pushed screens, the
+    // same as iOS. `hideOnPush(false)` keeps it, and so does
+    // `tabBarOptions()->hidden(false)` (show_tab_bar) on this screen.
+    val hidesOnPush = !node.props.has("hide_on_push") || node.props.getBool("hide_on_push")
+    val hiddenForPush = isPushed && hidesOnPush && !node.props.getBool("show_tab_bar")
+
     // Folded NavBar config — present when the layout supplied both bars.
-    val navBack = node.props.getBool("nav_back")
+    // Pushed levels always get a back button, as on iOS.
+    val navBack = node.props.getBool("nav_back") || isPushed
     val navTitle = node.props.getString("nav_title", "")
     val navSubtitle = node.props.getString("nav_subtitle", "")
     val navBgArgb = node.props.getColor("nav_background_color", 0)
     val navTextArgb = node.props.getColor("nav_text_color", 0)
 
-    // a bar carrying only actions must still render.
+    // Search config folded from the NavBar (`nav_search_*`). With a
+    // search-role tab, these props are that tab's config (see below);
+    // without one, they're the screen's inline search field, which the
+    // top bar draws like the stack renderer does. iOS makes the same
+    // split before applying `SearchableNavBarModifier` to each tab.
+    val searchTabIdx = tabs.indexOfFirst { it.props.getBool("search") }
+    val searchPlaceholder = node.props.getString("nav_search_placeholder", "")
+    val searchMode = node.props.getString("nav_search_mode", "static")
+    val searchDebounceMs = node.props.getInt("nav_search_debounce_ms", 250)
+    val searchOnQueryCb = node.props.getCallbackId("nav_search_on_query")
+    val searchOnSubmitCb = node.props.getCallbackId("nav_search_on_submit")
+    val hasInlineSearch = searchTabIdx < 0 && searchPlaceholder.isNotEmpty()
+
+    // a bar carrying only actions (or only a search field) must still render.
     val hasNavActions = node.children.any { it.type == "top_bar_action" }
-    val hasNavBar = navBack || navTitle.isNotEmpty() || titleNode != null || hasNavActions
+    val hasNavBar = navBack || navTitle.isNotEmpty() || titleNode != null || hasNavActions || hasInlineSearch
+    // With no title of any kind the field takes the title slot; otherwise
+    // it sits under the bar, as on the stack path.
+    val searchInTitleSlot = hasInlineSearch && titleNode == null &&
+        navTitle.isEmpty() && navSubtitle.isEmpty()
+
+    // Inline search text per stack level (see InlineNavSearchField). PHP
+    // keeps a pushed-over screen alive and shows it again on back, so its
+    // query outlives the push. A level's query goes when PHP pops or
+    // replaces that level, and a tab change replaces the whole stack.
+    val searchLevel = "$stackDepth|$currentUri"
+    val searchQueries = remember { mutableStateMapOf<String, String>() }
+    val searchLevels = remember { HashMap<Int, String>() }
+    var searchLevelsTabId by remember { mutableStateOf(activeTabId) }
+    LaunchedEffect(activeTabId, searchLevel) {
+        if (activeTabId != searchLevelsTabId) {
+            searchLevels.clear()
+            searchLevelsTabId = activeTabId
+        }
+        searchLevels.keys.removeAll { it > stackDepth }
+        searchLevels[stackDepth] = searchLevel
+        searchQueries.keys.retainAll(searchLevels.values.toSet())
+    }
     val reservesNavigationBarSlot = NativeRootHostRegistry.reservesNavigationBarSlot(node)
 
     // `nav_display_mode` / `nav_scroll_behavior` map the same way the stack
@@ -234,13 +315,6 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
     //   - the active screen declared static items
     //   - the user is currently on the search tab (sticky — keeps the
     //     tab from yanking itself out the instant they tap it)
-    val searchTabIdx = tabs.indexOfFirst { it.props.getBool("search") }
-    val searchPlaceholder = node.props.getString("nav_search_placeholder", "")
-    val searchMode = node.props.getString("nav_search_mode", "static")
-    val searchDebounceMs = node.props.getInt("nav_search_debounce_ms", 250)
-    val searchOnQueryCb = node.props.getCallbackId("nav_search_on_query")
-    val searchOnSubmitCb = node.props.getCallbackId("nav_search_on_submit")
-
     val shouldShowSearchTab = searchMode == "dynamic"
         || searchItemNodes.isNotEmpty()
         || (searchTabIdx >= 0 && selection == searchTabIdx)
@@ -346,11 +420,24 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
         },
         topBar = {
             if (hasNavBar && !hideNavBar && !isOnSearchTab) {
+                val searchField: @Composable (Modifier) -> Unit = { fieldModifier ->
+                    InlineNavSearchField(
+                        placeholder = searchPlaceholder,
+                        callbackId = searchOnQueryCb,
+                        nodeId = node.id,
+                        debounceMs = searchDebounceMs,
+                        queries = searchQueries,
+                        level = searchLevel,
+                        modifier = fieldModifier,
+                    )
+                }
                 val titleContent: @Composable () -> Unit = {
                     if (titleNode != null) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             titleNode.children.forEach { child -> NodeView(node = child) }
                         }
+                    } else if (searchInTitleSlot) {
+                        searchField(Modifier)
                     } else if (navSubtitle.isNotEmpty()) {
                         Column {
                             // Large mode lets the bar drive the headline title
@@ -394,32 +481,49 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                 } else {
                     TopAppBarDefaults.topAppBarColors()
                 }
-                if (useLargeTitle) {
-                    LargeTopAppBar(
-                        title = titleContent,
-                        navigationIcon = navIconContent,
-                        actions = { actions.forEach { action -> TopBarActionView(action) } },
-                        colors = barColors,
-                        scrollBehavior = scrollBehavior,
-                    )
-                } else {
-                    TopAppBar(
-                        title = titleContent,
-                        navigationIcon = navIconContent,
-                        actions = { actions.forEach { action -> TopBarActionView(action) } },
-                        colors = barColors,
-                        scrollBehavior = scrollBehavior,
-                    )
+                val barContainerColor = if (navBgArgb != 0) argbToComposeColor(navBgArgb)
+                    else MaterialTheme.colorScheme.surface
+                Column(modifier = Modifier.background(barContainerColor)) {
+                    if (useLargeTitle) {
+                        LargeTopAppBar(
+                            title = titleContent,
+                            navigationIcon = navIconContent,
+                            actions = { actions.forEach { action -> TopBarActionView(action) } },
+                            colors = barColors,
+                            scrollBehavior = scrollBehavior,
+                        )
+                    } else {
+                        TopAppBar(
+                            title = titleContent,
+                            navigationIcon = navIconContent,
+                            actions = { actions.forEach { action -> TopBarActionView(action) } },
+                            colors = barColors,
+                            scrollBehavior = scrollBehavior,
+                        )
+                    }
+                    // Under a titled bar, the same full-width pill as the
+                    // stack renderer (iOS draws `.searchable` below the title).
+                    if (hasInlineSearch && !searchInTitleSlot) {
+                        searchField(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
                 }
             }
         },
         bottomBar = bottomBar@{
             // Mirror iOS's `HideTabBarOnPushModifier`: pushed-detail
             // screens hide the tab strip entirely (iMessage / Music /
-            // Mail pattern). Driven by the `hide_tab_bar` wire prop set
-            // by the screen via `$hidesTabBar` or
-            // `tabBarOptions()->hidden()`.
-            if (hideTabBar) return@bottomBar
+            // Mail pattern). Driven by the push depth above (unless the bar
+            // or this screen keeps it, see `hiddenForPush`), or by the
+            // `hide_tab_bar` wire prop set by the screen via `$hidesTabBar`
+            // or `tabBarOptions()->hidden()`.
+            if (hideTabBar || hiddenForPush) return@bottomBar
 
             Column {
                 // Persistent accessory pinned above the NavigationBar
@@ -437,6 +541,13 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                         NodeView(node = acc)
                     }
                 }
+
+                val tabLabels = rememberRootTabLabels(
+                    labels = visibleTabEntries.map { (_, tab) -> tab.props.getString("label", "") },
+                    maxLines = labelMaxLines,
+                    minScale = labelMinScale,
+                    fontFamily = chromeFontFamily,
+                )
 
                 if (customPresenter != null && presentationConfiguration != null) {
                     customPresenter(
@@ -462,9 +573,14 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                         val icon = tab.props.getString("icon", "circle")
                         val badge = tab.props.getString("badge", "")
                         val news = tab.props.getBool("news")
+                        // PHP `ref` (`Tab::ref()` / `ref="…"`) → testTag on the
+                        // item, published as its resource-id by the
+                        // `testTagsAsResourceId` set at the NativeUIContent root.
+                        val ref = tab.props.getString("ref", "")
                         NavigationBarItem(
                             selected = actualIdx == selection,
                             onClick = { activateTabAt(actualIdx) },
+                            modifier = if (ref.isNotEmpty()) Modifier.testTag(ref) else Modifier,
                             icon = {
                                 if (badge.isNotEmpty() || news) {
                                     BadgedBox(badge = {
@@ -478,7 +594,22 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                                     MaterialIcon(name = icon, contentDescription = label)
                                 }
                             },
-                            label = { Text(label, fontFamily = chromeFontFamily) },
+                            // Shrunk with the other labels to fit (see rememberRootTabLabels), then
+                            // cut off with an ellipsis on its last line. Android Material design wants labels
+                            // short enough to neither wrap nor truncate, but it's not always
+                            // possible to do that. This is the best of a limited set of options.
+                            label = if (labelVisibility == "unlabeled") null else {
+                                {
+                                    Text(
+                                        label,
+                                        style = tabLabels.style,
+                                        maxLines = if (label in tabLabels.oneLine) 1 else labelMaxLines,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            },
+                            alwaysShowLabel = labelVisibility != "selected",
                             // `active_color` (TabBar::activeColor) tints the selected
                             // tab; `text_color` (TabBar::textColor) tints the inactive
                             // icons + labels. Layer both onto the M3 defaults via copy()
@@ -932,17 +1063,23 @@ private fun androidSearchableText(item: NativeUINode): String? {
 }
 
 /**
- * Inline search field placed in a `TopAppBar` title slot when a
- * stack-only chrome screen carries `search_placeholder` /
- * `search_on_query` props (set via `NavBarOptions::searchBar()`).
- * Used by `NativeRootStackRenderer` for the legacy in-NavBar search
- * pattern; the new tab-based search experience uses
+ * Inline search field drawn in or under the `TopAppBar` when a chrome
+ * screen carries `search_placeholder` / `search_on_query` props (set via
+ * `NavBarOptions::searchBar()`), folded to `nav_search_*` on the tabs
+ * root. Used by `NativeRootStackRenderer`, and by this renderer when the
+ * layout has no search-role tab; a search-role tab uses
  * `AndroidSearchTabRoot` instead.
  *
  * Debounce semantics mirror iOS's `SearchableNavBarModifier`: changes
  * are coalesced over `debounceMs` ms before firing the bridge event.
  * `LaunchedEffect(text)` cancels the in-flight delay on the next
  * keystroke.
+ *
+ * The text lives in `queries` under `level`, the stack level showing
+ * the field, so going back to a level shows the query PHP still holds
+ * for it, as iOS keeps each level's `.searchable` text. Returning to a
+ * level doesn't resend its query. The renderer drops a level's entry
+ * once PHP's stack no longer holds that level.
  */
 @Composable
 internal fun InlineNavSearchField(
@@ -950,9 +1087,11 @@ internal fun InlineNavSearchField(
     callbackId: Int,
     nodeId: Int,
     debounceMs: Int,
+    queries: SnapshotStateMap<String, String>,
+    level: String,
     modifier: Modifier = Modifier,
-) {
-    var text by remember { mutableStateOf("") }
+) = key(level) {
+    val text = queries[level] ?: ""
     var hasInteracted by remember { mutableStateOf(false) }
 
     LaunchedEffect(text) {
@@ -976,7 +1115,7 @@ internal fun InlineNavSearchField(
         )
         BasicTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = { queries[level] = it },
             modifier = Modifier
                 .padding(start = 8.dp)
                 .fillMaxWidth(),
@@ -1001,3 +1140,73 @@ internal fun InlineNavSearchField(
         )
     }
 }
+
+/**
+ * The path a navigation URI addresses, without its query string, fragment
+ * or trailing slash — so `/chats?x=1` and `/chats/` both read as `/chats`.
+ * Mirrors iOS's `PerTabNavigationCoordinator.path(of:)`.
+ */
+private fun tabUriPath(uri: String): String {
+    val path = uri.substringBefore('#').substringBefore('?')
+    return "/" + path.trim('/')
+}
+
+/**
+ * The style every root tab label shares, and the labels to keep on one line.
+ * NavigationBar gives each item the same width, so when a label won't fit in
+ * [maxLines] lines without breaking a word, every label shrinks by the same
+ * amount until it does, down to [minScale]. A label with a word that still
+ * won't fit stays on one line, so it's cut off rather than broken mid-word.
+ */
+@Composable
+private fun rememberRootTabLabels(
+    labels: List<String>,
+    maxLines: Int,
+    minScale: Float,
+    fontFamily: FontFamily?,
+): RootTabLabels {
+    val base = MaterialTheme.typography.labelMedium.let { if (fontFamily != null) it.copy(fontFamily = fontFamily) else it }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val insets = NavigationBarDefaults.windowInsets
+    // The bar spans the window, less its insets, with 8dp between items.
+    val barPx = LocalWindowInfo.current.containerSize.width -
+        insets.getLeft(density, layoutDirection) - insets.getRight(density, layoutDirection)
+
+    return remember(labels, maxLines, minScale, base, barPx, density) {
+        val gapsPx = with(density) { 8.dp.roundToPx() } * (labels.size - 1)
+        val itemPx = ((barPx - gapsPx) / labels.size.coerceAtLeast(1)).coerceAtLeast(0)
+
+        fun wordsFit(label: String, style: TextStyle) =
+            label.split(' ').all { measurer.measure(it, style, softWrap = false).size.width <= itemPx }
+
+        fun fits(style: TextStyle) = labels.all {
+            wordsFit(it, style) &&
+                !measurer.measure(it, style, maxLines = maxLines, constraints = Constraints(maxWidth = itemPx)).hasVisualOverflow
+        }
+
+        // Scaled in pixels, since Android scales large sp sizes non-linearly.
+        fun scaled(scale: Float) = with(density) {
+            base.copy(
+                fontSize = (base.fontSize.toPx() * scale).toSp(),
+                lineHeight = if (base.lineHeight.isSp) (base.lineHeight.toPx() * scale).toSp() else base.lineHeight,
+            )
+        }
+
+        var style = base
+        if (minScale < 1f && !fits(base)) {
+            // The largest scale that fits, to within about 1%.
+            var fitting = minScale
+            var tooBig = 1f
+            repeat(6) {
+                val scale = (fitting + tooBig) / 2
+                if (fits(scaled(scale))) fitting = scale else tooBig = scale
+            }
+            style = scaled(fitting)
+        }
+        RootTabLabels(style, labels.filterNot { wordsFit(it, style) }.toSet())
+    }
+}
+
+private class RootTabLabels(val style: TextStyle, val oneLine: Set<String>)
