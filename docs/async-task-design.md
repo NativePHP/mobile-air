@@ -15,9 +15,9 @@ public function generateReport(): void
 {
     $this->generating = true; // spinner shows on the next (immediate) re-render
 
-    AsyncTask::dispatch(static function () {
-        // Runs on a SEPARATE PHP thread with its OWN interpreter.
-        // Must be a static closure — no $this, nothing unserializable captured.
+    AsyncTask::dispatch(function () {
+        // Runs on a SEPARATE PHP thread with its OWN interpreter. What it
+        // takes along is serialized, and a $this that it uses is a copy.
         return ExpensiveReport::build()->toArray();
     })
         ->finished(function (array $result) {
@@ -35,7 +35,7 @@ public function generateReport(): void
 Sugar on `NativeComponent` for the common in-component case:
 
 ```php
-$this->async(static fn () => ExpensiveReport::build()->toArray())
+$this->async(fn () => ExpensiveReport::build()->toArray())
     ->finished(fn ($result) => $this->report = $result);
 ```
 
@@ -107,17 +107,88 @@ the call site.
 
 ## Decisions (from design review)
 
-1. **Static closures only.** The work closure runs in a different interpreter, so
-   it cannot carry `$this` or capture anything unserializable. We **reflect the
-   closure at dispatch time and throw immediately** if it is non-static — failing
-   in the handler where the developer can see it, not silently in a worker log.
-   `finished()`/`failed()` closures **do** bind to the component (they run on the
-   UI thread), exactly like Camera callbacks.
+1. **Any closure, with a copy of the `$this` it uses.** The work runs in a
+   different interpreter, so what it takes along is serialized. A closure that
+   does not use `$this` goes without it, and a static closure never has one. A
+   closure that uses `$this` takes a copy of the object along and runs on that
+   copy:
 
-   Work that captures a resource, such as an open file or a connection, is
-   refused at the dispatch as well. `serialize()` writes a resource as `0`
-   without a word, so the work would fail later, in the background context.
-   The message names the variable or the argument that holds the resource.
+   ```php
+   AsyncTask::dispatch(fn () => $this->buildReport())
+       ->finished(fn (array $report) => $this->report = $report);
+   ```
+
+   `finished()` and `failed()` run on the UI thread, bound to the live
+   component, exactly like Camera callbacks. That is the place to set the
+   state of a screen. An assignment in the work itself is lost:
+
+   ```php
+   // The work runs on a copy of the screen, so this changes the copy and the screen never sees it.
+   AsyncTask::dispatch(fn () => $this->report = Report::build());
+   ```
+
+   The copy is made when the work is serialized, which is when the task
+   starts. It has what the screen holds then, also what was set after
+   `dispatch()`. Each closure of `all()` has a copy of its own. Within one
+   closure, the closures it captured share its copy.
+
+   `AsyncTask::dispatch($this->buildReport(...))` works as well, for a public,
+   a protected and a private method.
+
+   **What goes along of a screen, or of a child component**: every property that
+   the app's classes declare, with the private ones of a parent class, the ones
+   of the app's traits and dynamic ones, plus the route params, the navigation
+   data and the query. A `#[Computed]` value is computed again on the copy.
+
+   **What stays behind** is everything the framework keeps on it: the router,
+   the parent, the children, the listeners, the callbacks, the frames it
+   published, a caught exception, and the error bag of `ValidatesInput`. The
+   class that declares a property decides this, so one that the framework gets
+   later stays behind too. A trait of the framework marks its properties with
+   `#[StaysBehind]`. Any other object that is a `$this`, such as a service or a
+   model, goes as it is.
+
+   While the work is serialized, `NativeComponent::__serialize()` answers this
+   state, so it holds for a screen however the work gets at it: through `$this`,
+   a captured variable, a service that holds the screen, or a closure in a
+   service. `ThisCopy` also makes a copy with that state before Laravel's
+   serializer looks through the work. At any other time `serialize()` of a
+   screen takes what PHP takes of any object.
+
+   A model that the work captured goes as its identifier, as it does in a job,
+   and the task loads it again.
+
+   The copy has no router, no parent and no frame, so `navigate()`, `replace()`, `back()`, `exitToWeb()`, `dispatch()`,
+   `emit()`, `setNavBar()` and `setTabBar()` throw a `LogicException` in the
+   work: "navigate() cannot run here. The work of an async task runs on a copy
+   of the screen, which reaches no other screen. Call it in finished() instead."
+   A URL outside the app still opens the browser, as that takes no screen.
+
+   **What a dispatch refuses**, with `InvalidArgumentException` from `start()`
+   and `wait()`, or to `failed()` when the chain is let go of:
+
+   - What `serialize()` refuses, with its reason: "Serialization of 'Generator'
+     is not allowed. What the work takes along must survive serialize(). Pass
+     it plain values, and load the rest inside the work." A closure in a
+     property with the type `Closure` is refused too. In a property without
+     that type it goes along. An object of an anonymous class is refused, also
+     as the `$this` that the work uses, or that its `static::` needs.
+   - Laravel's container, anywhere in what the work takes along: "$this->job->container
+     is Laravel's container, so the copy would take the whole application
+     along. Copy what it needs into variables first, and resolve a service
+     inside the work instead." The path reads as the code does:
+     `$service->app` for a captured variable, "Argument 2 of
+     App\Tasks\BuildReport::dispatch()" for an argument of a task class.
+   - A resource, such as an open file or a connection. `serialize()` writes one
+     as `0` without a word, so the work would fail later, in the background
+     context. The message names the variable or the argument that holds it, or
+     says "$this holds a resource, such as an open file or a connection. Work
+     that uses $this takes the whole object along. Copy what it needs into
+     variables first."
+
+   Code that puts the closure of a developer inside a closure of its own, and
+   dispatches that, wraps it with `ThisCopy::sendable()` first. It refuses the
+   same, and it gives the closure, bound to its copy, where the task runs.
 
 2. **Screen scoping, with an opt-out.** By default a `finished()` callback is
    **dropped if the originating screen is no longer topmost** when the result
@@ -270,8 +341,8 @@ public function loadDashboard(): void
     $this->loading = true;
 
     AsyncTask::all([
-        'users' => static fn () => User::count(),
-        'orders' => static fn () => Order::where('paid', false)->count(),
+        'users' => fn () => User::count(),
+        'orders' => fn () => Order::where('paid', false)->count(),
     ])
         ->finished(function (array $counts) {
             $this->counts = $counts; // ['users' => 120, 'orders' => 3]
@@ -288,12 +359,12 @@ public function loadDashboard(): void
 
 - `finished()` runs once, when every task has finished. It gets the results under the keys of the array, in the order of the array, whatever order the tasks finished in.
 - `failed()` runs once, at the first task that fails, with the `AsyncTaskException` that task would give its own `failed()`. `finished()` does not run then, and the outcomes after the failure are dropped. The tasks that have not started yet are dropped. A task that has started runs to its end, since a task cannot be stopped, and its outcome is dropped.
-- Each value must be a static closure. Anything else throws `InvalidArgumentException` at `all()`, before any task starts.
+- Each value must be a closure. Anything else throws `InvalidArgumentException` at `all()`, before any task starts. A closure that uses `$this` runs on a copy of it, as for a single task, and each closure has its own copy.
 - Each closure goes on a line of its own, here and in a single `dispatch()`, because Laravel's serializer looks a closure up by its line, and reads two closures of the same shape on one line as the first of them.
 - `->timeout($seconds)` is the deadline of each task, counted from its own dispatch. A task that passes it fails the group. `0` means no deadline.
 - As many tasks run at once as for single tasks, which the `nativephp.async.max_slots` setting says. The others wait for a free background context.
 - The work of every task is serialized before the first one starts. Work that cannot be serialized throws `InvalidArgumentException` from `start()`, or goes to `failed()` without `start()`, and no task of the group starts. The message names the key: "The async work under [orders] could not be serialized: Serialization of 'Generator' is not allowed. What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work."
-- Work that captures a resource, such as an open file or a connection, is refused the same way, and the message names the variable that holds it: "The async work under [orders] could not be serialized: The captured variable $file holds a resource, such as an open file or a connection. A resource cannot leave this PHP. Open it inside the work instead."
+- Work that takes a resource or Laravel's container along is refused the same way, and the message names what holds it: "The async work under [orders] could not be serialized: The captured variable $file holds a resource, such as an open file or a connection. A resource cannot leave this PHP. Open it inside the work instead."
 - A task that native refuses at the dispatch fails the group at once, and the tasks after it never start.
 - `->start()` starts the tasks in the order of the keys. `->ids()` gives the id of each task by its key, once the group has started.
 - A group has no `shared()`.
@@ -301,7 +372,7 @@ public function loadDashboard(): void
 - The callbacks follow the rule of a single task. They run for the screen that started the group, and are dropped once it is no longer the live screen. A callback written in a child component sets that child's state while the child is mounted, and is dropped once it is gone. Any other closure is bound to the screen.
 - A group has no `anyScreen()` either. The group itself has the outcomes of its tasks whichever screen is up, so a `wait()` on another screen has them all.
 - The screen renders for a group once a callback of the app ran. An outcome that does not settle the group, one after its failure, and one whose screen or child has gone each leave the frame as it is, unless a component event still waits to be delivered.
-- Under `AsyncTask::fake()` the tasks run inline, in the order of the keys, and each is recorded as a dispatch. The work of each passes the checks of a real dispatch first, so the fake refuses what the app refuses, in the same words. This holds for a single `dispatch()` too.
+- Under `AsyncTask::fake()` the tasks run inline, in the order of the keys, and each is recorded as a dispatch. The work of each passes the checks of a real dispatch first, so the fake refuses what the app refuses, in the same words. Work that uses `$this` runs on the copy that would go along, so an assignment in it is lost in a test too. Both hold for a single `dispatch()` as well.
 - What a dispatch refuses is refused at every door in the same words: at a `dispatch()`, at each closure of `all()` and for the arguments of a task class. `start()` and `wait()` throw it, and a chain that is let go of gives it to `failed()`.
 
 Without `failed()`, a failure leaves one line in the debug log: "async task group: a task failed and the group has no failed() to tell.", then the class and the first line of the message.
@@ -312,8 +383,8 @@ Without `failed()`, a failure leaves one line in the debug log: "async task grou
 public function refresh(): void
 {
     $this->counts = AsyncTask::all([
-        'users' => static fn () => User::count(),
-        'orders' => static fn () => Order::count(),
+        'users' => fn () => User::count(),
+        'orders' => fn () => Order::count(),
     ])->wait();
 }
 ```
@@ -324,8 +395,8 @@ A group can start first and be waited for later in the same handler, with other 
 
 ```php
 $group = AsyncTask::all([
-    'users' => static fn () => User::count(),
-    'orders' => static fn () => Order::count(),
+    'users' => fn () => User::count(),
+    'orders' => fn () => Order::count(),
 ]);
 $group->start();
 

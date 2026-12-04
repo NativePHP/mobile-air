@@ -126,6 +126,20 @@ it('re-renders a #[Memo] child whose object prop changed in place, but not one h
     expect(MemoObjectChild::$renders)->toBe($before + 1);
 });
 
+it('re-renders a #[Memo] child when anything changed on a component in its state, also what the framework keeps there', function () {
+    $item = new MemoItem('First', new MemoHostScreen);
+
+    $screen = Native::test(MemoHostScreen::class)->set('item', $item)->set('withObjectChild', true);
+    $before = MemoObjectChild::$renders;
+
+    $screen->set('title', 'Again');
+    expect(MemoObjectChild::$renders)->toBe($before);
+
+    $item->owner->setNavBar(['title' => 'Only the framework keeps this']);
+    $screen->set('title', 'Once more');
+    expect(MemoObjectChild::$renders)->toBe($before + 1);
+});
+
 it('keeps a #[Memo] child with an enum prop memoised until the enum changes', function () {
     $screen = Native::test(MemoHostScreen::class)->set('withObjectChild', true)->assertSee('Item: none calm');
     $before = MemoObjectChild::$renders;

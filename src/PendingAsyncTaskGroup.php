@@ -21,8 +21,8 @@ use WeakReference;
  *
  * ```php
  * AsyncTask::all([
- *     'users' => static fn () => User::count(),
- *     'orders' => static fn () => Order::count(),
+ *     'users' => fn () => User::count(),
+ *     'orders' => fn () => Order::count(),
  * ])
  *     ->finished(fn (array $counts) => $this->counts = $counts)
  *     ->failed(fn (AsyncTaskException $e) => $this->error = $e->getMessage());
@@ -86,9 +86,9 @@ class PendingAsyncTaskGroup
     protected bool $waiting = false;
 
     /**
-     * Every value must be a closure, and a static one. Both are checked here,
-     * in the handler, before any task starts, so a group that fails on its
-     * third closure leaves no tasks running, with no one to hear of it.
+     * Every value must be a closure, and is checked here, in the handler,
+     * before any task starts, so a group that fails on its third value
+     * leaves no tasks running, with nobody to hear what came of it.
      *
      * @param  array<array-key, mixed>  $work
      *
@@ -103,8 +103,6 @@ class PendingAsyncTaskGroup
                     $key, get_debug_type($closure)
                 ));
             }
-
-            PendingAsyncTask::ensureStatic($closure);
 
             $this->work[$key] = $closure;
         }
