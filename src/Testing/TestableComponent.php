@@ -661,11 +661,12 @@ class TestableComponent
 
         $this->guard(fn () => $this->scoped(function () {
             /** @var NativeComponent $this */
-            foreach ($this->pollDefinitions() as $def) {
-                if ($def['method'] !== null && method_exists($this, $def['method'])) {
-                    $this->runAction($def['method'], [], ActionSource::Poll);
-                }
-            }
+            // Every timer comes due at once, and runDuePolls() fires them as an
+            // idle tick does, and the rule for which ask for a frame is then
+            // in one place, so the harness cannot drift from the runloop.
+            $this->pollDefinitions = array_map(fn (array $poll) => [...$poll, 'next' => 0.0], $this->pollDefinitions());
+            $this->bladePollDeadlines = array_map(fn () => 0.0, $this->bladePollDeadlines);
+            $this->runDuePolls();
         }));
 
         return $this->afterInteraction();
@@ -1769,7 +1770,15 @@ class TestableComponent
                 break;
             }
 
-            if ($render || $heard) {
+            // A turn whose handlers were all renderless keeps its frame, as
+            // in the runloop. Asking settles the turn, so it is asked on
+            // every turn, even one that would not render in any case.
+            $keeps = $this->guard(fn () => $this->scoped(function () {
+                /** @var NativeComponent $this */
+                return $this->keepsNativeFrame();
+            }));
+
+            if (($render || $heard) && ! $keeps) {
                 $this->guard(fn () => $this->renderFrame());
             }
 
