@@ -202,6 +202,18 @@ final class NativeUINode: Identifiable, Equatable {
     /// keeps short-circuiting between resizes.
     private var resolvedCache: [String: NativeUINode] = [:]
 
+    /// Whether this node or a DIRECT child carries `dark_display`, which
+    /// `resolved(dark:)` folds into the layout, a level down as well.
+    /// Computed on first use on the main thread like `keepsState`.
+    private lazy var hasDarkDisplay: Bool = props.has("dark_display")
+        || children.contains { $0.props.has("dark_display") }
+
+    /// The node `resolved(dark:)` built from this one, cached so its
+    /// identity holds across body evaluations. Any node it builds
+    /// is marked, so resolving that again returns it as it is.
+    private var darkResolved: NativeUINode?
+    private var isDarkResolved = false
+
     /// Whether this node or one under it draws something that keeps SwiftUI
     /// state of its own: a field's focus and text, a loaded image, a scroll
     /// position, an open menu. Rebuilding such a node's views loses that, so
@@ -318,6 +330,28 @@ final class NativeUINode: Identifiable, Equatable {
             winner = index
         }
         return winner
+    }
+
+    /// The node as it renders when `dark` holds: its own `dark_display`
+    /// and each direct child's become their `layout.display`, so any
+    /// container reads the display in effect, as for breakpoints.
+    func resolved(dark: Bool) -> NativeUINode {
+        guard dark, !isDarkResolved, hasDarkDisplay else { return self }
+        if let cached = darkResolved { return cached }
+
+        let node = NativeUINode(
+            id: id, type: type,
+            layout: props.has("dark_display")
+                ? (layout ?? NodeLayout.empty).applying(["display": NSNumber(value: props.getInt("dark_display"))])
+                : layout,
+            style: style, props: props,
+            onPress: onPress, onLongPress: onLongPress,
+            children: children.map { $0.props.has("dark_display") ? $0.resolved(dark: true) : $0 },
+            variants: variants
+        )
+        node.isDarkResolved = true
+        darkResolved = node
+        return node
     }
 
     static func == (lhs: NativeUINode, rhs: NativeUINode) -> Bool {
