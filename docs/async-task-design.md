@@ -425,6 +425,8 @@ The wait sets every other event aside: a tap, a native event, the outcome of ano
 
 Only a screen with a router can wait, since the router holds what was set aside. `NativeRouter` gives every screen of an app one. The standalone `NativeComponent::run()` has none, so `wait()` is refused there.
 
+**`Concurrency`.** Laravel's `Concurrency::run()` is such a wait inside the app, see [`concurrency.md`](./concurrency.md).
+
 **On the dev machine.** Under Jump, the `nativephp_element_wait_event()` stand-in turns the outcome file of each runner into an event, so the wait reads those as it reads any event.
 
 ---

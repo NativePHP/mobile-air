@@ -62,6 +62,9 @@ class PendingAsyncTask
     /** The work as serializeAhead() wrote it, kept until start() takes it. */
     protected ?string $serialized = null;
 
+    /** @internal Why the task did not start, once start() has answered false. */
+    public ?string $refusal = null;
+
     protected function __construct(array $work)
     {
         $this->id = (string) Str::uuid();
@@ -325,6 +328,7 @@ class PendingAsyncTask
         AsyncTaskRegistry::forget($this->id);
         NativeCallbacks::forget($this->id);
 
+        $this->refusal = $message;
         $callback = $this->failedCallback;
 
         if ($callback === null) {
