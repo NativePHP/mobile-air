@@ -30,6 +30,14 @@ use PHPUnit\Framework\Assert;
  * would break class resolution in a way a real dispatch never does. Assert on
  * what the work returns, not on objects it mutates through a capture.
  *
+ * The work passes the checks of a real dispatch before it runs, so
+ * the fake refuses what the app refuses, in the same words: the
+ * work serialize() refuses, or a capture holding a resource.
+ *
+ * A group of AsyncTask::all() runs its tasks inline, in the order of
+ * its keys, and every task is recorded, as a dispatch of its own.
+ * Its wait() then yields the results, or the failure, at once.
+ *
  *   $fake = AsyncTask::fake();
  *   $component->tap('generateReport');
  *   $fake->assertDispatched();

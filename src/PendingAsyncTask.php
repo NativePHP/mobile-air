@@ -5,10 +5,12 @@ namespace Native\Mobile;
 use Closure;
 use Illuminate\Support\Str;
 use Laravel\SerializableClosure\SerializableClosure;
+use Native\Mobile\Concerns\StartsWhenLetGo;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
 use Native\Mobile\Events\Async\AsyncTaskFinished;
 use Native\Mobile\Exceptions\AsyncTaskException;
+use Native\Mobile\Support\AsyncTaskCaptures;
 use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskRunner;
 use Native\Mobile\Support\AsyncTaskTransport;
@@ -34,6 +36,8 @@ use Throwable;
  */
 class PendingAsyncTask
 {
+    use StartsWhenLetGo;
+
     /** Default watchdog window for a dispatched task, in seconds. */
     public const DEFAULT_TIMEOUT = 60;
 
@@ -50,13 +54,14 @@ class PendingAsyncTask
 
     protected bool $anyScreen = false;
 
-    protected bool $started = false;
-
     /**
      * Seconds the task may run before the background lane is declared hung and
      * `->failed()` fires with a timeout. 0 disables the watchdog.
      */
     protected int $timeout = self::DEFAULT_TIMEOUT;
+
+    /** The work as serializeAhead() wrote it, kept until start() takes it. */
+    protected ?string $serialized = null;
 
     protected function __construct(array $work)
     {
@@ -71,6 +76,20 @@ class PendingAsyncTask
      */
     public static function forClosure(Closure $work): self
     {
+        static::ensureStatic($work);
+
+        return new self(['kind' => 'closure', 'closure' => new SerializableClosure($work)]);
+    }
+
+    /**
+     * Refuse a work closure that is bound to an object.
+     *
+     * @internal
+     *
+     * @throws \InvalidArgumentException when the closure is bound to an object
+     */
+    public static function ensureStatic(Closure $work): void
+    {
         if ((new ReflectionFunction($work))->getClosureThis() !== null) {
             throw new \InvalidArgumentException(
                 'The async work closure must be static (declare it `static function () { ... }`). '
@@ -78,8 +97,12 @@ class PendingAsyncTask
                 .'Use ->finished() to update state back on the UI thread.'
             );
         }
+    }
 
-        return new self(['kind' => 'closure', 'closure' => new SerializableClosure($work)]);
+    /** @internal The message of a task that passed its deadline. */
+    public static function timeoutMessage(int $seconds): string
+    {
+        return "The async task did not complete within {$seconds} seconds.";
     }
 
     /**
@@ -196,8 +219,18 @@ class PendingAsyncTask
 
         $this->started = true;
 
+        // The work is serialized first, so work that cannot be
+        // sent throws before the task is in the registry or
+        // among the callbacks, so nothing needs undoing.
+        //
+        // The fake takes this step too, so it refuses what the app refuses,
+        // in the same words, before the work runs. A group took the step
+        // for all of its tasks already, before the first one started.
+        $payload = $this->serialized ?? $this->serializedWork();
+        $this->serialized = null;
+
         if (AsyncTask::isFaked()) {
-            return $this->startFaked();
+            return $this->startFaked($payload);
         }
 
         // Scope this task to the component that dispatched it, unless shared.
@@ -214,24 +247,6 @@ class PendingAsyncTask
         }
         if ($this->failedCallback !== null) {
             NativeCallbacks::register($this->id, AsyncTaskFailed::class, $this->failedCallback, durable: false);
-        }
-
-        try {
-            $payload = serialize($this->work);
-        } catch (Throwable $e) {
-            // A capture PHP refuses outright — an unserializable object, a
-            // Closure that isn't wrapped. Note this does NOT catch a captured
-            // resource: PHP serializes those to i:0 without complaint, so a
-            // task capturing a file or PDO handle fails inside the work with a
-            // type error rather than here.
-            AsyncTaskRegistry::forget($this->id);
-            NativeCallbacks::forget($this->id);
-            throw new \InvalidArgumentException(
-                'The async work could not be serialized: '.$e->getMessage().' '
-                .'Static closures may only capture serializable values.',
-                0,
-                $e
-            );
         }
 
         // A refused dispatch (no executor, no free slot, no bridge, no app key
@@ -258,6 +273,64 @@ class PendingAsyncTask
     }
 
     /**
+     * Serialize the work now, as start() would, and keep it for start().
+     * A group does that for each of its tasks, before any one starts,
+     * so work that cannot be sent stops the group before any runs.
+     *
+     * From here on the task starts only when start() is
+     * called, and never as it's let go of, even when
+     * this method throws. The fake does the same.
+     *
+     * @internal
+     *
+     * @param  int|string  $key  the key of the work in its group, which the message names
+     *
+     * @throws \InvalidArgumentException when the work cannot be serialized
+     */
+    public function serializeAhead(int|string $key): static
+    {
+        $this->startsWhenLetGo = false;
+
+        $this->serialized = $this->serializedWork($key);
+
+        return $this;
+    }
+
+    /**
+     * The work envelope as it leaves this PHP. A capture that serialize()
+     * refuses throws in here, and so does one that it would write with
+     * no complaint and then lose on the way, as it does a resource.
+     *
+     * @param  int|string|null  $key  the key of the work in its group, which the message names
+     *
+     * @throws \InvalidArgumentException when the work cannot be serialized
+     */
+    protected function serializedWork(int|string|null $key = null): string
+    {
+        $work = $key === null ? 'The async work' : "The async work under [{$key}]";
+
+        try {
+            $resource = AsyncTaskCaptures::holdingResource($this->work);
+
+            if ($resource === null) {
+                return serialize($this->work);
+            }
+        } catch (Throwable $e) {
+            throw new \InvalidArgumentException(
+                "{$work} could not be serialized: ".rtrim($e->getMessage(), '.').'. '
+                .'What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work.',
+                0,
+                $e
+            );
+        }
+
+        throw new \InvalidArgumentException(
+            "{$work} could not be serialized: {$resource} holds a resource, such as an open file or a connection. "
+            .'A resource cannot leave this PHP. Open it inside the work instead.'
+        );
+    }
+
+    /**
      * The timeout contract handed to the background lane's watchdog: the
      * deadline plus the completion to post if it passes. Native holds the
      * payload and posts it, so it never has to know how a failure event is
@@ -279,8 +352,9 @@ class PendingAsyncTask
             'timeoutPayload' => [
                 'id' => $this->id,
                 'exceptionClass' => 'RuntimeException',
-                'message' => "The async task did not complete within {$this->timeout} seconds.",
+                'message' => static::timeoutMessage($this->timeout),
                 'trace' => null,
+                'timedOut' => true,
             ],
         ];
     }
@@ -313,7 +387,7 @@ class PendingAsyncTask
      * Test path: run the work inline and invoke the callbacks directly, so
      * tests exercise the finished/failed flow without any threads or bridge.
      */
-    protected function startFaked(): bool
+    protected function startFaked(string $serialized): bool
     {
         $fake = AsyncTask::fakeInstance();
         $fake?->record($this->id, $this->work, $this->sharedAlias);
@@ -333,21 +407,28 @@ class PendingAsyncTask
             // exist. That's an artifact of re-evaluating a test-file closure in
             // this process, not something a device does, and reproducing it here
             // would fail tests over a problem real dispatches don't have.
-            $work = $this->work;
-            if (($work['kind'] ?? null) === 'task' && isset($work['args'])) {
-                $work['args'] = unserialize(serialize($work['args']));
-            }
+            $work = $this->work['kind'] === 'task' ? unserialize($serialized) : $this->work;
 
             // Then round-trip the result exactly as the completion event would,
             // so a test can't pass on a value that wouldn't survive the hop.
             $result = AsyncTaskRunner::normalizeResult(AsyncTaskRunner::invoke($work));
-            if ($this->finishedCallback !== null) {
-                ($this->finishedCallback)($result);
-            }
         } catch (Throwable $e) {
+            $this->settled = true;
+
             if ($this->failedCallback !== null) {
                 ($this->failedCallback)(new AsyncTaskException($e->getMessage(), $e::class, $e->getTraceAsString()));
             }
+
+            return true;
+        }
+
+        $this->settled = true;
+
+        // The callback runs outside the try, so what
+        // finished() throws leaves start(), to be
+        // seen, and is not handed to failed().
+        if ($this->finishedCallback !== null) {
+            ($this->finishedCallback)($result);
         }
 
         return true;
@@ -366,35 +447,5 @@ class PendingAsyncTask
     public function sharedAlias(): ?string
     {
         return $this->sharedAlias;
-    }
-
-    /**
-     * Auto-start when the fluent chain falls out of scope, matching the other
-     * Pending* builders. An explicit `start()` disables this (idempotent).
-     *
-     * Nothing may escape here: a destructor runs at whatever point the refcount
-     * drops — mid-statement, during GC, or while PHP is already unwinding
-     * another exception — and a throw from there surfaces nowhere near the
-     * dispatch site (and is fatal during shutdown). So a start failure is
-     * reported through the task's own `failed()` channel and the error log
-     * instead. Call `start()` explicitly if you want the exception.
-     */
-    public function __destruct()
-    {
-        if ($this->started) {
-            return;
-        }
-
-        try {
-            $this->start();
-        } catch (Throwable $e) {
-            try {
-                $this->failLocally($e->getMessage(), $e::class);
-            } catch (Throwable) {
-                // Reporting the failure must not mask the original either.
-            }
-
-            error_log('[nativephp] async task '.$this->id.' failed to start: '.$e->getMessage());
-        }
     }
 }
