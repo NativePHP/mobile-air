@@ -397,6 +397,26 @@ class PHPBridge(private val context: Context) {
     fun isPersistentMode(): Boolean = persistentMode && persistentBooted
 
     /**
+     * Runs [block] with an artisan runner on the ephemeral runtime: one PHP
+     * context on the calling thread, booted once for all the commands and
+     * shut down after. Unlike runPersistentArtisan this leaves the persistent
+     * interpreter's request state alone, so the next native dispatch still
+     * sees its own path. Needs the persistent runtime booted. Returns false
+     * when the context would not boot.
+     */
+    fun withEphemeralArtisan(block: ((String) -> String) -> Unit): Boolean = synchronized(headlessLock) {
+        if (nativeEphemeralBoot(persistentBootstrapScript) != 0) {
+            return false
+        }
+        try {
+            block { nativeEphemeralArtisan(it) }
+        } finally {
+            nativeEphemeralShutdown()
+        }
+        true
+    }
+
+    /**
      * Boot the worker PHP runtime on a dedicated TSRM context.
      * Does NOT use phpExecutor — no contention with UI requests.
      */

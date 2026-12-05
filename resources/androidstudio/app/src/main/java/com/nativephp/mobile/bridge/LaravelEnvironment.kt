@@ -83,9 +83,15 @@ class LaravelEnvironment(private val context: Context) {
 
         // Directory paths
         private const val DIR_LARAVEL = "laravel"
+        // The app an in-place update replaced, until the new one has booted.
+        private const val DIR_LARAVEL_PREVIOUS = "laravel.previous"
         private const val DIR_UPDATES = "updates"
         private const val PENDING_ZIP = "pending.zip"
         private const val PENDING_MANIFEST = "pending.json"
+        // The release an in-place update rolled back because it did not boot.
+        // Core never applies that release again; the OTA client reads it to
+        // stop offering it and to put its own version record back.
+        private const val FAILED_MANIFEST = "failed.json"
         private const val OTA_MANIFEST = "ota.json"
         private const val DIR_PERSISTED = "persisted_data"
         private const val DIR_STORAGE = "persisted_data/storage"
@@ -511,6 +517,148 @@ class LaravelEnvironment(private val context: Context) {
         return applyPendingUpdate(laravelDir, File(laravelDir, OTA_MARKER))
     }
 
+    /** Whether the OTA client has queued a payload at updates/pending.zip. */
+    fun hasPendingUpdate(): Boolean =
+        PluginFeatures.OTA && File(File(appStorageDir, DIR_UPDATES), PENDING_ZIP).isFile
+
+    /**
+     * Installs updates/pending.zip into the running app, for an in-place
+     * restart rather than the next launch. The persistent runtime, queue
+     * worker and async pool must already be shut down:
+     * MainActivity.applyPendingUpdateAndRestart() calls this between its
+     * shutdown and boot. Unlike the launch path there is no DEBUG-bundle
+     * skip: whoever calls this asked for the update.
+     *
+     * Only the file work happens here. Classic artisan cannot run again once
+     * the persistent runtime has been shut down in this process (see
+     * baseArtisanRanThisProcess), so the caller runs [runPostUpdateArtisan]
+     * through the persistent runtime after booting it.
+     */
+    fun installPendingUpdateForReboot(): Boolean = extractionLock.withLock {
+        if (!PluginFeatures.OTA) {
+            return false
+        }
+        inPlaceRelease = null
+        val laravelDir = File(appStorageDir, DIR_LARAVEL)
+        val previousDir = File(appStorageDir, DIR_LARAVEL_PREVIOUS)
+
+        // Keep the running app beside the new one until the new one boots
+        // (rollbackInPlaceUpdate). A rename, so it costs nothing, and the old
+        // tree's deletion leaves the restart's critical path. Its .env goes
+        // into the empty directory for applyPendingUpdate to stash and restore.
+        if (previousDir.exists()) {
+            Runtime.getRuntime().exec(arrayOf("rm", "-rf", previousDir.absolutePath)).waitFor()
+        }
+        if (laravelDir.exists() && laravelDir.renameTo(previousDir)) {
+            laravelDir.mkdirs()
+            File(previousDir, ENV_FILE).takeIf { it.isFile }?.copyTo(File(laravelDir, ENV_FILE))
+        }
+
+        if (!applyPendingUpdate(laravelDir, File(laravelDir, OTA_MARKER))) {
+            rollbackInPlaceUpdate()
+            return false
+        }
+        // The extracted tree has no storage/ or bootstrap/cache, which the
+        // launch path creates after a bundle extraction.
+        File(laravelDir, "storage/framework").mkdirs()
+        File(laravelDir, "bootstrap/cache").mkdirs()
+        // clearCompiledCaches() just deleted the opcache file cache directory.
+        // In a process that has already cycled the embed SAPI (the launch that
+        // extracted the bundle ran classic artisan), the re-boot keeps an
+        // opcache.file_cache from earlier in the process whatever php.ini now
+        // says, and opcache exits the process (exit -2, "must be a full path
+        // of an accessible directory") when the directory is gone. Empty is
+        // what the update needs; missing is fatal.
+        opcacheFileCacheDir().mkdirs()
+        // opcacheFileCache = false: this process's opcache shared memory and
+        // the reboot's new system id would fill a file cache the next launch
+        // never reads (see setupEnvironment).
+        setupEnvironment(forceCertRefresh = true, opcacheFileCache = false)
+        inPlaceRelease = readReleaseUuid(File(laravelDir, OTA_MANIFEST))
+        true
+    }
+
+    /** The release installPendingUpdateForReboot() just installed, for rollbackInPlaceUpdate(). */
+    private var inPlaceRelease: String? = null
+
+    /** release_uuid of the release that last failed to boot, or null. */
+    private fun failedRelease(): String? = readReleaseUuid(File(File(appStorageDir, DIR_UPDATES), FAILED_MANIFEST))
+
+    /**
+     * Puts back the app installPendingUpdateForReboot() moved aside, for when
+     * the new payload did not boot. The runtime must be shut down. Returns
+     * false when there is nothing to put back.
+     */
+    fun rollbackInPlaceUpdate(): Boolean = extractionLock.withLock {
+        val laravelDir = File(appStorageDir, DIR_LARAVEL)
+        val previousDir = File(appStorageDir, DIR_LARAVEL_PREVIOUS)
+        if (!previousDir.isDirectory) {
+            return false
+        }
+        Runtime.getRuntime().exec(arrayOf("rm", "-rf", laravelDir.absolutePath)).waitFor()
+        if (!previousDir.renameTo(laravelDir)) {
+            Log.e(TAG, "[OTA] could not move the previous app back")
+            return false
+        }
+        clearCompiledCaches()
+        opcacheFileCacheDir().mkdirs()
+        setupEnvironment(forceCertRefresh = true, opcacheFileCache = false)
+
+        // Remember what failed, so neither a launch nor another in-place
+        // restart installs it again, and the OTA client stops offering it.
+        inPlaceRelease?.let { release ->
+            try {
+                File(File(appStorageDir, DIR_UPDATES), FAILED_MANIFEST).writeText(
+                    JSONObject()
+                        .put("release_uuid", release)
+                        .put("reason", "boot")
+                        .put("failed_at", System.currentTimeMillis() / 1000)
+                        .toString()
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "[OTA] could not record the failed release: ${e.message}")
+            }
+        }
+        inPlaceRelease = null
+        Log.w(TAG, "[OTA] rolled back to the previous app")
+        true
+    }
+
+    /** Deletes the app an in-place update replaced, once the new one has booted. */
+    fun discardInPlaceBackup() {
+        val previousDir = File(appStorageDir, DIR_LARAVEL_PREVIOUS)
+        if (previousDir.exists()) {
+            Thread {
+                Runtime.getRuntime().exec(arrayOf("rm", "-rf", previousDir.absolutePath)).waitFor()
+            }.start()
+        }
+    }
+
+    /**
+     * runBaseArtisanCommands for an in-place install, through [run] (the
+     * ephemeral runtime beside the freshly booted persistent one) instead of
+     * classic embed cycles.
+     */
+    fun runPostUpdateArtisan(run: (String) -> String) {
+        for (command in listOf(
+            "optimize:clear",
+            "storage:unlink",
+            "storage:link",
+            "migrate --force",
+            "config:cache",
+            "event:cache",
+            "view:cache",
+        )) {
+            val started = System.currentTimeMillis()
+            val output = run(command)
+            NativeLog.perf(TAG) { "[OTA] artisan $command in ${System.currentTimeMillis() - started}ms" }
+            if (output.contains("Artisan error")) {
+                Log.e(TAG, "[OTA] artisan $command: ${output.take(500)}")
+            }
+        }
+        PHPQueueWorker.markPending(context)
+    }
+
     /**
      * A payload ships the whole Laravel .env, and it deliberately carries no
      * app version: which shell this is belongs to the shell. The values are
@@ -711,6 +859,16 @@ class LaravelEnvironment(private val context: Context) {
         val pendingZip = File(File(appStorageDir, DIR_UPDATES), PENDING_ZIP)
 
         if (!pendingZip.isFile) {
+            return false
+        }
+
+        // A release that already failed to boot here is never installed again.
+        val pendingManifest = File(File(appStorageDir, DIR_UPDATES), PENDING_MANIFEST)
+        val pendingRelease = readReleaseUuid(pendingManifest)
+        if (pendingRelease != null && pendingRelease == failedRelease()) {
+            Log.w(TAG, "[OTA] not applying release $pendingRelease: it failed to boot on this device before")
+            pendingZip.delete()
+            pendingManifest.delete()
             return false
         }
 
