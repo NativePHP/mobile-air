@@ -108,6 +108,10 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
     // start one, and two workers in one process segfault.
     private val queueWorkerLock = Any()
     private var rebootingRuntime = false
+    // An in-place OTA restart is running (guarded by queueWorkerLock), and the
+    // .hot_restart it consumes, so the debug hot reload watcher leaves both alone.
+    private var otaRestartInFlight = false
+    @Volatile private var otaRestartMtime = 0L
 
     private var asyncExecutor: com.nativephp.mobile.bridge.AsyncTaskExecutor? = null
     @Volatile private var nativeUIThread: Thread? = null
@@ -442,7 +446,10 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
      * webviews own contexts with the same hazard; shutdownPersistentRuntime()
      * suspends those itself.
      */
-    private fun rebootPersistentRuntime() {
+    private fun rebootPersistentRuntime(
+        whileDown: (() -> Unit)? = null,
+        afterBoot: ((booted: Boolean) -> Unit)? = null,
+    ) {
         val worker = synchronized(queueWorkerLock) {
             rebootingRuntime = true
             queueWorker.also { queueWorker = null }
@@ -456,13 +463,113 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
         }
 
         phpBridge.shutdownPersistentRuntime()
-        phpBridge.bootPersistentRuntime()
+        whileDown?.invoke()
+        val booted = phpBridge.bootPersistentRuntime()
+        afterBoot?.invoke(booted)
 
         synchronized(queueWorkerLock) {
             queueWorker = PHPQueueWorker(phpBridge, PHPQueueWorker.pendingMarkerFor(this)).also { it.start() }
             rebootingRuntime = false
         }
         asyncExecutor = com.nativephp.mobile.bridge.AsyncTaskExecutor.fromBundleMeta(this, phpBridge).also { it.start() }
+    }
+
+    /**
+     * Apply updates/pending.zip now and restart PHP in place, the same reboot
+     * a hot restart does: the process, the native chrome and the current
+     * screen stay, PHP comes back running the new payload. Returns false when
+     * there is nothing to apply or no native session to restart; otherwise
+     * returns at once, because PHP is usually the caller (a bridge function)
+     * and must get back to its event loop before the restart can begin.
+     */
+    fun applyPendingUpdateAndRestart(): Boolean {
+        if (!::laravelEnv.isInitialized || !laravelEnv.hasPendingUpdate()) return false
+        if (!phpBridge.isPersistentMode() || !NativeUIBridge.isActive.value) return false
+        synchronized(queueWorkerLock) {
+            if (otaRestartInFlight) return true
+            otaRestartInFlight = true
+        }
+
+        val restartFile = File(getDir("storage", MODE_PRIVATE), "persisted_data/storage/framework/.hot_restart")
+        val restartBefore = restartFile.lastModified()
+
+        // Keep the current screen up behind the "Reloading…" pill until the
+        // rebooted PHP publishes its first tree (cleared in
+        // NativeElementBridge.onTreePostedToMain), as a hot reload does.
+        NativeElementBridge.preserveTreeOnStop = true
+        NativeUIBridge.isReloading.value = true
+
+        Thread({
+            val started = android.os.SystemClock.elapsedRealtime()
+            fun ms() = android.os.SystemClock.elapsedRealtime() - started
+            try {
+                // PHP finishes the event it is handling, then reads HOT_RELOAD,
+                // writes .hot_restart with its navigation stack and leaves the
+                // loop, ending the session thread with a 204.
+                val oldThread = nativeUIThread
+                NativeUIBridge.sendHotReloadEvent()
+                oldThread?.join(10_000)
+                if (oldThread?.isAlive == true) {
+                    Log.e("OTA", "[OTA] PHP did not leave its event loop within 10s; not restarting")
+                    NativeUIBridge.isReloading.value = false
+                    NativeElementBridge.preserveTreeOnStop = false
+                    return@Thread
+                }
+                val restartUri = if (restartFile.lastModified() > restartBefore) {
+                    otaRestartMtime = restartFile.lastModified()
+                    org.json.JSONObject(restartFile.readText()).optString("uri", "/")
+                } else {
+                    LaravelEnvironment.getStartURL(this)
+                }
+                NativeLog.perf("OTA") { "[OTA] PHP left its event loop after ${ms()}ms; restarting at $restartUri" }
+
+                var installed = false
+                rebootPersistentRuntime(
+                    whileDown = {
+                        installed = laravelEnv.installPendingUpdateForReboot()
+                        NativeLog.perf("OTA") { "[OTA] in-place install ${if (installed) "succeeded" else "FAILED"} after ${ms()}ms" }
+                    },
+                    afterBoot = { booted ->
+                        if (installed && !booted) {
+                            // Boot check: the new payload did not boot (the
+                            // native verify found no Runtime). Put the previous
+                            // app back and boot that instead.
+                            Log.e("OTA", "[OTA] new payload failed to boot after ${ms()}ms; rolling back")
+                            phpBridge.shutdownPersistentRuntime()
+                            val rolledBack = laravelEnv.rollbackInPlaceUpdate()
+                            val rebooted = rolledBack && phpBridge.bootPersistentRuntime()
+                            NativeLog.perf("OTA") { "[OTA] rollback ${if (rebooted) "booted the previous app" else "FAILED"} after ${ms()}ms" }
+                        } else if (installed) {
+                            if (!phpBridge.withEphemeralArtisan { run -> laravelEnv.runPostUpdateArtisan(run) }) {
+                                Log.e("OTA", "[OTA] could not boot the ephemeral runtime for post-install artisan")
+                            }
+                            laravelEnv.discardInPlaceBackup()
+                        }
+                        NativeLog.perf("OTA") { "[OTA] PHP back up on the new payload after ${ms()}ms; re-rendering" }
+                    },
+                )
+
+                NativeUIBridge.startWatching()
+                NativeElementBridge.startWatching()
+
+                val sessionThread = Thread({
+                    try {
+                        val raw = runNativeSession(restartUri)
+                        handleNativeSessionExit(raw)
+                    } catch (e: Exception) {
+                        Log.e("OTA", "[OTA] native session after restart failed: ${e.message}", e)
+                    }
+                }, "npui-ota-restart")
+                nativeUIThread = sessionThread
+                sessionThread.start()
+            } catch (e: Exception) {
+                Log.e("OTA", "[OTA] in-place restart failed: ${e.message}", e)
+            } finally {
+                synchronized(queueWorkerLock) { otaRestartInFlight = false }
+            }
+        }, "ota-apply-restart").start()
+
+        return true
     }
 
     private fun handleNativeSessionExit(rawResponse: String) {
@@ -1126,7 +1233,11 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
                     // triggering reboot every iteration while the file
                     // is in flight to PHP (we run faster than PHP can
                     // consume).
-                    if (restartFile.exists() && restartFile.lastModified() > lastRestartModified) {
+                    if (restartFile.exists() && restartFile.lastModified() > lastRestartModified &&
+                        (synchronized(queueWorkerLock) { otaRestartInFlight } || restartFile.lastModified() == otaRestartMtime)) {
+                        // An in-place OTA restart owns this one.
+                        lastRestartModified = restartFile.lastModified()
+                    } else if (restartFile.exists() && restartFile.lastModified() > lastRestartModified) {
                         reloadGeneration++
                         val gen = reloadGeneration
                         val mtime = restartFile.lastModified()
