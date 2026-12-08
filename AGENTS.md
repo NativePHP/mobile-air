@@ -205,6 +205,19 @@ sync", however many syncs there have been.
   Port what is platform-neutral into core's classes by hand, and run desktop's `test:php`,
   which is where core's AsyncTask classes are tested. `AsyncTaskTransport`,
   `RunAsyncTaskCommand` and `AsyncTaskRunner::run()` are mobile's own and have no twin in core.
+- **Main changed mobile's `native:make`.** Core has a copy of mobile's command and its stubs at
+  the same paths, so an app without mobile can make a screen too. Mobile's files are still
+  there, so the commands in step 2 miss such a change as well. Look for it by hand:
+
+  ```sh
+  git log --no-merges --format='%h %cs %s' $base..origin/main -- \
+    src/Commands/MakeNativeComponentCommand.php \
+    resources/stubs/NativeComponent.php.stub resources/stubs/NativeView.blade.php.stub
+  ```
+
+  Make the same change in core's copy, so `native:make` writes the same files with or without
+  mobile. Core's copy differs on purpose in one place: the class a screen extends, and the
+  routes file it names, come from the platform's runner (`Contracts\MakesScreens`).
 - **A core PR left mobile a half.** Do it on the refactor branch as a commit of its own.
   Mostly that means deleting mobile's copy, adding its old name to `src/edge_aliases.php`
   and keeping mobile's tests on the old name, so they test the alias.
