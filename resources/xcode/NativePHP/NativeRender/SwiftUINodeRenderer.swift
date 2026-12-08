@@ -21,9 +21,10 @@ private struct AvailableHeightKey: EnvironmentKey {
 private struct WindowWidthKey: EnvironmentKey {
     static let defaultValue: CGFloat = 0
 }
-/// True for the screen being covered during a router-level swap. Its frame
-/// reports are ignored, so a shared element's geometry always comes from the
-/// screen that will be left showing. See `NodeHeroModifier`.
+/// True for the screen being covered during a router-level swap. Its
+/// elements are never measured and their frame reports are ignored, so a
+/// shared element's geometry always comes from the screen that will be left
+/// showing. See `NodeHeroModifier`.
 private struct HeroIsOutgoingKey: EnvironmentKey {
     static let defaultValue: Bool = false
 }
@@ -41,10 +42,10 @@ private struct HeroIsFlyingCopyKey: EnvironmentKey {
 /// the level's URI, scoped by its stack. Nil outside native chrome.
 ///
 /// A NavigationStack keeps every level below the top mounted, so the screen
-/// you pushed FROM is still reporting frames while the screen you pushed TO
-/// reports its own. Without knowing which level a report came from, the two
-/// halves of a pair would overwrite each other under the same ref. See
-/// `HeroFlightStore`'s chrome section.
+/// you pushed FROM is still there to be measured while the screen you pushed
+/// TO reports its own frames. Without knowing which level a frame came from,
+/// the two halves of a pair would overwrite each other under the same ref.
+/// See `HeroFlightStore`'s chrome section.
 private struct HeroScreenKey: EnvironmentKey {
     static let defaultValue: String? = nil
 }
