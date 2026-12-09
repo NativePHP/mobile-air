@@ -90,6 +90,9 @@ class Text extends Element
         if (($contentTransition = $attrs['contentTransition'] ?? $attrs['content-transition'] ?? null) !== null) {
             $this->contentTransition((string) $contentTransition);
         }
+        if (isset($attrs['decorationColor'])) {
+            $this->setProp('decoration_color', $attrs['decorationColor']);
+        }
     }
 
     public function fontSize(float $size): static
