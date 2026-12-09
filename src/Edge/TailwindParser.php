@@ -961,6 +961,10 @@ class TailwindParser
             $class === 'aspect-square' => ['aspectRatio' => 1.0],
             $class === 'aspect-video' => ['aspectRatio' => 16 / 9],
 
+            // Decoration - sets the decoration color
+            str_starts_with($class, 'decoration-theme-') => self::parseThemeDecoration(substr($class, 17)),
+            str_starts_with($class, 'decoration-') => self::parseDecorationColor(substr($class, 11)),
+
             default => null,
         };
     }
@@ -987,7 +991,9 @@ class TailwindParser
     {
         $isColorPrefix = str_starts_with($class, 'bg-')
             || str_starts_with($class, 'text-')
-            || str_starts_with($class, 'border-');
+            || str_starts_with($class, 'border-')
+            || str_starts_with($class, 'decoration-');
+
 
         if (! $isColorPrefix) {
             return [$class, null];
@@ -1424,6 +1430,32 @@ class TailwindParser
         return $out;
     }
 
+    private static function parseThemeDecoration(string $token): ?array
+    {
+        $light = self::resolveThemeToken($token, false);
+        if ($light === null) {
+            return null;
+        }
+        $dark = self::resolveThemeToken($token, true);
+        $out = ['decorationColor' => $light];
+        if ($dark !== null && $dark !== $light) {
+            $out['dark'] = ['decorationColor' => $dark];
+        }
+
+        return $out;
+    }
+
+    private static function parseDecorationColor(string $value): ?array
+    {
+        return match ($value) {
+            'white' => ['decorationColor' => '#FFFFFF'],
+            'black' => ['decorationColor' => '#000000'],
+            'transparent' => ['decorationColor' => '#00000000'],
+            default => self::resolveColor($value, 'decorationColor'),
+        };
+    }
+
+
     private static function parseThemeBorder(string $token): ?array
     {
         $light = self::resolveThemeToken($token, false);
@@ -1746,6 +1778,8 @@ class TailwindParser
             'right' => ['positionRight' => (float) $value],
             'bottom' => ['positionBottom' => (float) $value],
             'left' => ['positionLeft' => (float) $value],
+            // Decoration
+            'decoration' => $isColor ? self::arbitraryColor('decorationColor', $value) : null,
             default => null,
         };
     }

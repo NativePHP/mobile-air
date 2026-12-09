@@ -1320,9 +1320,13 @@ class NativeElementCollector
         if (isset($dark['color'])) {
             $props['dark_color'] = $dark['color'];
         }
+        if (isset($dark['decorationColor'])) {
+            $props['dark_decoration_color'] = $dark['decorationColor'];
+        }
         if (isset($dark['fontSize'])) {
             $props['dark_font_size'] = (int) $dark['fontSize'];
         }
+
 
         return $props;
     }
