@@ -87,7 +87,7 @@ val LocalDefiniteWidth = compositionLocalOf { true }
 internal fun columnChildStretches(node: NativeUINode, align: Int): Boolean {
     val layout = node.layout
     val effectiveAlign = if ((layout?.alignSelf ?: 0) > 0) layout!!.alignSelf else align
-    if (effectiveAlign == AlignItems.CENTER || effectiveAlign == AlignItems.END) return false
+    if (effectiveAlign == AlignItems.START || effectiveAlign == AlignItems.CENTER || effectiveAlign == AlignItems.END) return false
     if (layout != null && (layout.widthMode == SizeMode.FIXED || layout.widthMode == SizeMode.PERCENT) && layout.width > 0f) return false
     if (layout?.widthMode == SizeMode.FILL || effectiveAlign == AlignItems.STRETCH) return true
     return when (node.type) {
