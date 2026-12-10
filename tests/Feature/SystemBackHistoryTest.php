@@ -114,11 +114,10 @@ it('stops popping at a screen that answers its back by staying', function () {
     $drawn = popThroughHistory(['/root', '/list', '/draft'], '/comment', backs: 3);
 
     // The draft screen stays and draws. The back left over for the list
-    // screen is dropped, so the list only draws once the session unwinds.
+    // screen is dropped, and the shutdown that ends the test closes the
+    // stack without drawing the screens below.
     expect($drawn)->toBe([
         HistoryCommentScreen::class,
         HistoryDraftScreen::class,
-        HistoryListScreen::class,
-        HistoryRootScreen::class,
     ]);
 });

@@ -110,6 +110,10 @@ function runScreenOver(NativeComponent $screen, array $events): ScriptedEventBri
 
     $screen->runLoop();
 
+    // Consume the shutdown's intent as the router does, so the screen can
+    // come back.
+    $screen->resetNavigationIntent();
+
     return $bridge;
 }
 
