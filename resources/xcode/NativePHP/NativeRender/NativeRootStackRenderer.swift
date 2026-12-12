@@ -245,6 +245,7 @@ struct NativeRootStackRenderer: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     ForEach(actions) { action in
                         actionView(action, textColor: textColor)
+                            .modifier(TopBarActionBadgeModifier(action: action))
                     }
                 }
             }
@@ -756,6 +757,38 @@ struct TopBarActionGlyph: View {
             }
         } else {
             NativeIconView(icon, pointSize: 17)
+        }
+    }
+}
+
+/// A top-bar action's `badge` (`NavAction::badge()`), such as an unread
+/// count. From iOS 27 the toolbar draws it as a system badge on the bar
+/// button; iOS 26 accepts `.badge()` there but draws nothing, so before 27
+/// a small capsule sits on the icon's corner. Either way VoiceOver reads it
+/// after the label, as the button's value.
+///
+/// Shared by both chrome renderers' trailing action views.
+struct TopBarActionBadgeModifier: ViewModifier {
+    let action: NativeUINode
+
+    func body(content: Content) -> some View {
+        let badge = action.props.getString("badge")
+        if #available(iOS 27.0, *) {
+            content.badge(badge.isEmpty ? nil : Text(badge))
+        } else {
+            content.overlay(alignment: .topTrailing) {
+                if !badge.isEmpty {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 18, minHeight: 18)
+                        .background(Capsule().fill(Color.red))
+                        .offset(x: 6, y: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityValue(Text(badge))
         }
     }
 }
