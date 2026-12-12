@@ -2,7 +2,6 @@
 
 namespace Native\Mobile\Edge\Elements;
 
-use InvalidArgumentException;
 use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Icon\AndroidSymbol;
@@ -31,20 +30,6 @@ class TopBarAction extends Element
     public static function make(): static
     {
         return new static;
-    }
-
-    /**
-     * The text a `badge` attribute shows: null for no badge (null, 0 or
-     * ''), 999+ for counts above 999, otherwise the value as written.
-     */
-    public static function badgeText(int|string|null $value): ?string
-    {
-        return match (true) {
-            $value === null, $value === 0, $value === '' => null,
-            is_int($value) && $value < 0 => throw new InvalidArgumentException('A top bar action badge must not be negative.'),
-            is_int($value) && $value > 999 => '999+',
-            default => (string) $value,
-        };
     }
 
     public function applyAttributes(array $attrs): void
@@ -87,17 +72,6 @@ class TopBarAction extends Element
         }
         if (isset($attrs['checked'])) {
             $this->props['checked'] = (bool) $attrs['checked'];
-        }
-        if (array_key_exists('badge', $attrs)) {
-            $badge = $attrs['badge'];
-            // A Blade attribute arrives as a string; treat a numeric one as a count.
-            $badge = is_string($badge) && preg_match('/^-?\d+$/', $badge) ? (int) $badge : $badge;
-            $badge = self::badgeText($badge);
-            if ($badge === null) {
-                unset($this->props['badge']);
-            } else {
-                $this->props['badge'] = $badge;
-            }
         }
     }
 

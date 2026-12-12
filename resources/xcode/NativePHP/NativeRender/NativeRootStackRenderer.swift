@@ -764,8 +764,9 @@ struct TopBarActionGlyph: View {
 /// A top-bar action's `badge` (`NavAction::badge()`), such as an unread
 /// count. From iOS 27 the toolbar draws it as a system badge on the bar
 /// button; iOS 26 accepts `.badge()` there but draws nothing, so before 27
-/// a small capsule sits on the icon's corner. Either way VoiceOver reads it
-/// after the label, as the button's value.
+/// a small capsule sits on the icon's corner, kept inside the button
+/// because iOS 26's glass bar clips anything past it. Either way VoiceOver
+/// reads it after the label, as the button's value.
 ///
 /// Shared by both chrome renderers' trailing action views.
 struct TopBarActionBadgeModifier: ViewModifier {
@@ -781,10 +782,10 @@ struct TopBarActionBadgeModifier: ViewModifier {
                     Text(badge)
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .foregroundColor(.white)
-                        .padding(.horizontal, 5)
-                        .frame(minWidth: 18, minHeight: 18)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 16, minHeight: 16)
                         .background(Capsule().fill(Color.red))
-                        .offset(x: 6, y: 2)
+                        .offset(x: 0, y: 4)
                         .allowsHitTesting(false)
                 }
             }
