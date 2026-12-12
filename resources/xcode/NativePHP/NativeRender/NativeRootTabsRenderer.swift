@@ -887,6 +887,7 @@ private struct TabsToolbarModifier: ViewModifier {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     ForEach(actions) { action in
                         TabsActionView(action: action, textColor: textColor)
+                            .modifier(TopBarActionBadgeModifier(action: action))
                     }
                 }
             }
