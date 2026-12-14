@@ -242,7 +242,8 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
     // Note: clip is NOT applied automatically for border-radius.
     // background(shape) and border(shape) already render rounded visuals.
     // Clipping would cut off children near rounded corners (e.g. icons in cards).
-    // Only apply clip when overflow == hidden (scroll containers handle their own).
+    // NodeView clips after this when overflow == hidden (`overflow-hidden`);
+    // scroll containers handle their own.
 
     // Border
     if (style.borderWidth > 0f) {

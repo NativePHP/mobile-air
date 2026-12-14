@@ -832,6 +832,9 @@ class NativeElementCollector
         if (! empty($attrs['hidden'])) {
             $layout['display'] = 1;
         }
+        if (isset($attrs['overflow'])) {
+            $layout['overflow'] = (int) $attrs['overflow'];
+        }
         if (isset($attrs['alignSelf']) && ($alignSelf = AlignSelf::parse($attrs['alignSelf'])) !== null) {
             $layout['align_self'] = $alignSelf;
         }
@@ -2098,6 +2101,9 @@ class NativeElementCollector
         }
         if (! empty($attrs['hidden'])) {
             $element->hidden();
+        }
+        if (isset($attrs['overflow'])) {
+            $element->overflow((int) $attrs['overflow']);
         }
         // Padding (uniform + directional from Tailwind classes)
         $uniformPadding = isset($attrs['padding']) && ! is_array($attrs['padding']) ? (float) $attrs['padding'] : null;

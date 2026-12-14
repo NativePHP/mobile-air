@@ -289,7 +289,9 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // Per-corner radii also count as "has a radius" here — otherwise a
         // tappable bubble squared off with `rounded-br-none` would fall to the
         // un-clipped branch and its ripple would bleed past the rounded corners.
-        if (hasPress && (radius > 0f || node.props.has("radius_tl"))) {
+        // `overflow-hidden` clips what the node holds to its shape, after the
+        // background and border, so those stay whole and the children don't.
+        if (node.layout?.overflow == 1 || (hasPress && (radius > 0f || node.props.has("radius_tl")))) {
             modifier = modifier.clip(nodeShape(radius, node.props))
         }
         modifier = modifier.nodeGestures(node, interactionSource.takeIf { hasPressFeedback })

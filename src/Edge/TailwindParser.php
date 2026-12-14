@@ -757,6 +757,11 @@ class TailwindParser
             $class === 'flex-wrap-reverse' => ['flexWrap' => 2],
             $class === 'w-full' => ['fillWidth' => true],
             $class === 'h-full' => ['fillHeight' => true],
+            // Overflow rides the layout's own byte: 0 visible, 1 hidden,
+            // and 2 for a scroll view. With 1 the node clips all that
+            // is in it to its shape, its corners too, as CSS does.
+            $class === 'overflow-hidden' => ['overflow' => 1],
+            $class === 'overflow-visible' => ['overflow' => 0],
             $class === 'border' => ['borderWidth' => 1],
             // Border style. Sent as int: 0 solid, 1 dashed, 2 dotted. These
             // MUST precede the `border-` branch, which would try them as colors.
