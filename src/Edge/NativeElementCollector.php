@@ -1272,7 +1272,8 @@ class NativeElementCollector
                     ARRAY_FILTER_USE_BOTH,
                 );
                 if ($part === 'props') {
-                    $changed += array_diff_key(array_intersect_key(self::RESETTABLE_PROPS, $previous['props']), $current['props']);
+                    $dropped = array_diff_key($previous['props'], $current['props']);
+                    $changed += array_intersect_key(self::RESETTABLE_PROPS, $dropped);
                 }
                 if ($changed !== []) {
                     $entry[$part] = $changed;
