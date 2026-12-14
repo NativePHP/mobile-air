@@ -910,6 +910,15 @@ it('composes platform variants in reverse order with dark', function () {
     TailwindParser::setPlatform(null);
 });
 
+it('drops macos:, windows: and linux: classes on a phone', function (string $platform) {
+    TailwindParser::setPlatform($platform);
+
+    expect(TailwindParser::parse('bg-white macos:bg-red-500 windows:p-4 linux:flex-row'))->toBe(['bg' => '#FFFFFF'])
+        ->and(TailwindParser::parse('md:macos:p-4 dark:windows:bg-black linux:dark:bg-black'))->toBe([]);
+
+    TailwindParser::setPlatform(null);
+})->with(['ios', 'android']);
+
 // ── Edge Cases ──────────────────────────────────────
 
 it('ignores unknown classes silently', function () {

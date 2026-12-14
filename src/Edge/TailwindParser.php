@@ -140,6 +140,13 @@ class TailwindParser
         return System::platform();
     }
 
+    /**
+     * The platforms a class may name as a variant. A desktop one never
+     * matches on a phone, so a view shared with a desktop app drops
+     * such a class quietly, the way `android:` drops one on iOS.
+     */
+    private const PLATFORM_VARIANTS = ['ios', 'android', 'macos', 'windows', 'linux'];
+
     private const COLORS = [
         'slate' => [
             50 => '#F8FAFC', 100 => '#F1F5F9', 200 => '#E2E8F0', 300 => '#CBD5E1',
@@ -555,7 +562,7 @@ class TailwindParser
      */
     private static function isInactivePlatformVariant(string $class): bool
     {
-        $targets = array_values(array_intersect(explode(':', $class), ['ios', 'android']));
+        $targets = array_values(array_intersect(explode(':', $class), self::PLATFORM_VARIANTS));
 
         return $targets !== [] && ! in_array(self::currentPlatform(), $targets, true);
     }
@@ -635,21 +642,21 @@ class TailwindParser
 
     private static function parseClassImpl(string $class): ?array
     {
-        // Platform variants: ios:class-name / android:class-name
+        // Platform variants: ios:class-name / android:class-name, and the
+        // desktop names in PLATFORM_VARIANTS, which never match on a phone.
         // The class is applied only on the matching platform; on the other
         // platform it drops silently (so e.g. `android:bg-theme-primary` is
         // a no-op on iOS, leaving any unprefixed bg class to win).
         // Composes with `dark:` either way: `ios:dark:foo` and
         // `dark:ios:foo` both work via the recursive parse.
-        if (str_starts_with($class, 'ios:')) {
-            return self::currentPlatform() === 'ios'
-                ? self::parseClass(substr($class, 4))
-                : null;
-        }
-        if (str_starts_with($class, 'android:')) {
-            return self::currentPlatform() === 'android'
-                ? self::parseClass(substr($class, 8))
-                : null;
+        foreach (self::PLATFORM_VARIANTS as $variant) {
+            $prefix = $variant.':';
+
+            if (str_starts_with($class, $prefix)) {
+                return self::currentPlatform() === $variant
+                    ? self::parseClass(substr($class, strlen($prefix)))
+                    : null;
+            }
         }
 
         // Dark mode variant: dark:class-name
