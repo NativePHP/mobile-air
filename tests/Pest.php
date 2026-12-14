@@ -80,3 +80,31 @@ function renderEdgeTree(string $blade, array $data = []): array
         @unlink($source);
     }
 }
+
+/**
+ * Stream a leaf and a container of `$type` with `$class` into the stand-ins
+ * for the C writer, and return the layout and props each was written with,
+ * so a class can be checked on the streaming path as on the default one.
+ *
+ * @return list<array{layout: array, props: array}>
+ */
+function streamClassNodes(string $type, string $class): array
+{
+    require_once __DIR__.'/Support/streaming-writer.php';
+    $GLOBALS['nphp_stream'] = [];
+    NativeElementCollector::reset();
+    NativeElementCollector::setCallbacks(new CallbackRegistry);
+
+    try {
+        NativeElementCollector::leafStreaming($type, ['class' => $class]);
+        NativeElementCollector::openStreaming($type, ['class' => $class]);
+        NativeElementCollector::closeStreaming();
+
+        $written = array_filter($GLOBALS['nphp_stream'], fn (array $call): bool => $call[0] !== 'close');
+
+        return array_values(array_map(fn (array $call): array => ['layout' => $call[2] ?? [], 'props' => $call[4] ?? []], $written));
+    } finally {
+        unset($GLOBALS['nphp_stream']);
+        NativeElementCollector::reset();
+    }
+}
