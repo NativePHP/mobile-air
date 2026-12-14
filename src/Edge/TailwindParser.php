@@ -740,8 +740,13 @@ class TailwindParser
         return match (true) {
             // Direction — lets any container (notably pressable, which
             // defaults to column) flip axis via class, matching web flexbox.
-            $class === 'flex-row', $class === 'flex-row-reverse' => ['flexDirection' => 1],
-            $class === 'flex-col', $class === 'flex-col-reverse' => ['flexDirection' => 0],
+            // A reversed line is 2 for a column and 3 for a row, in one
+            // key with the plain ones, so the last class wins, and a
+            // breakpoint's `flex-row` undoes a reversed base too.
+            $class === 'flex-row' => ['flexDirection' => 1],
+            $class === 'flex-row-reverse' => ['flexDirection' => 3],
+            $class === 'flex-col' => ['flexDirection' => 0],
+            $class === 'flex-col-reverse' => ['flexDirection' => 2],
             $class === 'flex-1' => ['flexGrow' => 1, 'flexShrink' => 1, 'flexBasis' => 0],
             $class === 'flex-grow', $class === 'grow' => ['flexGrow' => 1],
             $class === 'flex-grow-0', $class === 'grow-0' => ['flexGrow' => 0],

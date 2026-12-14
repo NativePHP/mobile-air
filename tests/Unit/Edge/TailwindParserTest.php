@@ -126,9 +126,14 @@ it('does not let the margin branch swallow min/max classes', function () {
 
 it('parses flex direction', function () {
     expect(TailwindParser::parse('flex-row'))->toBe(['flexDirection' => 1]);
-    expect(TailwindParser::parse('flex-row-reverse'))->toBe(['flexDirection' => 1]);
+    expect(TailwindParser::parse('flex-row-reverse'))->toBe(['flexDirection' => 3]);
     expect(TailwindParser::parse('flex-col'))->toBe(['flexDirection' => 0]);
-    expect(TailwindParser::parse('flex-col-reverse'))->toBe(['flexDirection' => 0]);
+    expect(TailwindParser::parse('flex-col-reverse'))->toBe(['flexDirection' => 2]);
+});
+
+it('lets the last direction class win, reversed or not', function () {
+    expect(TailwindParser::parse('flex-col-reverse flex-row'))->toBe(['flexDirection' => 1]);
+    expect(TailwindParser::parse('flex-row flex-col-reverse'))->toBe(['flexDirection' => 2]);
 });
 
 it('parses flex utilities', function () {

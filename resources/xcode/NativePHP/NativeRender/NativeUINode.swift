@@ -196,6 +196,11 @@ final class NativeUINode: Identifiable, Equatable {
     /// keeps that a single branch for the common variant-free subtree.
     let hasResponsiveChildren: Bool
 
+    /// True when the node lays its children out from the end of its line
+    /// (`flex-row-reverse`, `flex-col-reverse`) and has not been resolved
+    /// yet. `resolved(forWidth:)` turns it into a node that is not.
+    let reversesLine: Bool
+
     /// Main-thread cache of `resolved(forWidth:)` results, keyed by which
     /// variant won for this node and for each responsive child. Keeps node
     /// identity stable across body evaluations so `NodeView.==` (identity)
@@ -263,6 +268,7 @@ final class NativeUINode: Identifiable, Equatable {
         self.children = children
         self.variants = variants
         self.hasResponsiveChildren = children.contains { !$0.variants.isEmpty }
+        self.reversesLine = props.getBool("flex_reverse")
     }
 
     func copy(children: [NativeUINode]? = nil) -> NativeUINode {
@@ -278,8 +284,12 @@ final class NativeUINode: Identifiable, Equatable {
     /// node has no variants — the common case, which costs one branch).
     /// Mobile-first like Tailwind: variants are cumulative, so the
     /// winner already carries every narrower breakpoint's overrides.
+    ///
+    /// A node whose winner has `flex_reverse` comes back with its line
+    /// already reversed (see `reversingLine()`), so a container draws
+    /// it without knowing that it was reversed at all.
     func resolved(forWidth width: CGFloat) -> NativeUINode {
-        guard !variants.isEmpty || hasResponsiveChildren else { return self }
+        guard !variants.isEmpty || hasResponsiveChildren || reversesLine else { return self }
 
         let winner = winningVariant(forWidth: width)
         var key = "\(winner)"
@@ -295,10 +305,11 @@ final class NativeUINode: Identifiable, Equatable {
                 }
             }
         }
-        guard winner >= 0 || childrenChanged else { return self }
+        let variant = winner >= 0 ? variants[winner] : nil
+        let reverses = (variant?.props ?? props).getBool("flex_reverse")
+        guard winner >= 0 || childrenChanged || reverses else { return self }
         if let cached = resolvedCache[key] { return cached }
 
-        let variant = winner >= 0 ? variants[winner] : nil
         let node = NativeUINode(
             id: id, type: type,
             layout: variant?.layout ?? layout,
@@ -307,8 +318,35 @@ final class NativeUINode: Identifiable, Equatable {
             onPress: onPress, onLongPress: onLongPress,
             children: resolvedChildren
         )
-        resolvedCache[key] = node
-        return node
+        let resolved = reverses ? node.reversingLine() : node
+        resolvedCache[key] = resolved
+        return resolved
+    }
+
+    /// The node with its line run from the end, as CSS draws a reversed
+    /// row or column: the children in reverse order, and `justify-start`
+    /// and `justify-end` swapped, while centre and the spaced ones stay.
+    /// The children keep their ids, so the state of each goes with it.
+    /// `flex_reverse` is dropped, so resolving it again changes nothing.
+    /// A line that wraps breaks from its last child, which CSS does not.
+    private func reversingLine() -> NativeUINode {
+        let base = layout ?? NodeLayout.empty
+        let justify = switch base.justifyContent {
+        case JustifyContent.start: JustifyContent.end
+        case JustifyContent.end: JustifyContent.start
+        default: base.justifyContent
+        }
+        var map = props.rawMap
+        map.removeValue(forKey: "flex_reverse")
+
+        return NativeUINode(
+            id: id, type: type,
+            layout: base.applying(["justify_content": justify]),
+            style: style,
+            props: GenericProps(map),
+            onPress: onPress, onLongPress: onLongPress,
+            children: children.reversed()
+        )
     }
 
     /// Index of the widest variant whose min fits `width`, or -1.
