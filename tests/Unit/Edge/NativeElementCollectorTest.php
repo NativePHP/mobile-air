@@ -385,6 +385,32 @@ it('applies dark companion props from programmatic class()', function () {
     expect($tree['children'][0]['props']['dark_color'])->toBe('#FFFFFF');
 });
 
+it('sends dark:opacity-0 as a dark_opacity of 0, so the renderers can hide the node', function () {
+    NativeElementCollector::open('column', ['class' => 'opacity-50 dark:opacity-0']);
+    NativeElementCollector::close();
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['style']['opacity'])->toBe(0.5)
+        ->and($tree['props']['dark_opacity'])->toBe(0.0)
+        ->and(Column::make()->class('dark:opacity-0')->toArray(new CallbackRegistry)['props']['dark_opacity'])->toBe(0.0);
+});
+
+it('sends dark:opacity-0 from a breakpoint', function () {
+    NativeElementCollector::open('column', ['class' => 'dark:opacity-40 md:dark:opacity-0']);
+    NativeElementCollector::close();
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['props']['dark_opacity'])->toBe(0.4)
+        ->and(json_decode($tree['props']['_variants'], true))->toEqual([
+            ['min' => 768.0, 'props' => ['dark_opacity' => 0.0]],
+        ]);
+});
+
+it('streams dark:opacity-0 as a dark_opacity of 0', function (string $type) {
+    expect(array_column(streamClassNodes($type, 'dark:opacity-0'), 'props'))
+        ->toBe([['dark_opacity' => 0.0], ['dark_opacity' => 0.0]]);
+})->with(['column', 'row', 'pressable']);
+
 it('wires glow-* utilities into props without touching elevation', function () {
     $el = Column::make()->class('glow-emerald shadow-md');
 

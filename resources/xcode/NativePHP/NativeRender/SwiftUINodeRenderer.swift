@@ -653,7 +653,7 @@ struct NodeDecorations: OptionSet {
         // NodeStyleModifier leaves opacity to NodeAnimationModifier when the
         // node animates or binds it.
         if !animates, props.getString("opacity_sv", default: "").isEmpty,
-           (style?.opacity ?? 1) != 1 || props.getFloat("dark_opacity") > 0 {
+           (style?.opacity ?? 1) != 1 || props.has("dark_opacity") {
             insert(.opacity)
         }
         if animates || bound || transformed {

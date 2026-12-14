@@ -279,8 +279,13 @@ struct NodeStyleModifier: ViewModifier {
     // MARK: - Opacity
 
     private func resolvedOpacity(dark: Bool) -> Double {
-        let darkOpacity = dark ? props.getFloat("dark_opacity") : 0
-        if darkOpacity > 0 { return Double(darkOpacity) }
+        Self.opacity(style: style, props: props, dark: dark)
+    }
+
+    /// The node's `dark:opacity-*` in the dark, its own opacity otherwise.
+    /// Read by key rather than by value, so `dark:opacity-0` hides it.
+    static func opacity(style: NodeStyle?, props: GenericProps, dark: Bool) -> Double {
+        if dark, props.has("dark_opacity") { return Double(props.getFloat("dark_opacity")) }
         return Double(style?.opacity ?? 1)
     }
 }
