@@ -2,9 +2,7 @@
 
 use Illuminate\Support\Facades\Log;
 use Illuminate\View\View;
-use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\NativeComponent;
-use Native\Mobile\Edge\NativeElementCollector;
 use Native\Mobile\Edge\TailwindParser;
 use Native\Mobile\Testing\Native;
 
@@ -140,17 +138,12 @@ it('does not report a desktop platform variant as unsupported on a phone', funct
 });
 
 it('does not report a desktop platform variant on the streaming path either', function () {
-    require_once __DIR__.'/../../Support/streaming-writer.php';
-    $GLOBALS['nphp_stream'] = [];
     config()->set('app.debug', true);
     Log::spy();
     TailwindParser::setPlatform('ios');
 
     TailwindParser::beginViewDiagnostics('streamed-desktop-variants');
-    NativeElementCollector::reset();
-    NativeElementCollector::setCallbacks(new CallbackRegistry);
-    NativeElementCollector::openStreaming('column', ['class' => 'truncate '.DESKTOP_VARIANT_CLASSES]);
-    NativeElementCollector::closeStreaming();
+    streamClassNodes('column', 'truncate '.DESKTOP_VARIANT_CLASSES);
     TailwindParser::endViewDiagnostics();
 
     Log::shouldHaveReceived('warning')
@@ -159,7 +152,4 @@ it('does not report a desktop platform variant on the streaming path either', fu
             'classes' => ['truncate'],
         ])
         ->once();
-
-    unset($GLOBALS['nphp_stream']);
-    NativeElementCollector::reset();
 });
