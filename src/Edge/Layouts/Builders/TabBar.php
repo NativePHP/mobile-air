@@ -67,7 +67,7 @@ class TabBar
 
     private ?string $presentationConfiguration = null;
 
-    private bool $keepAlive = true;
+    private bool $keepAlive = false;
 
     public static function make(): self
     {
@@ -99,7 +99,7 @@ class TabBar
         $bar->edgeBlur = $props['edge_blur'] ?? null;
         $bar->presentationIdentifier = $props['tab_presentation_id'] ?? null;
         $bar->presentationConfiguration = $props['tab_presentation_configuration'] ?? null;
-        $bar->keepAlive = (bool) ($props['keep_alive'] ?? true);
+        $bar->keepAlive = (bool) ($props['keep_alive'] ?? false);
 
         foreach ($element->getChildren() as $child) {
             if ($child instanceof BottomNavItem) {
@@ -367,14 +367,14 @@ class TabBar
     }
 
     /**
-     * Keep each tab alive across tab switches (the default). Leaving a tab
-     * parks its screens, component instances and all, the way a screen
-     * covered by a push is kept, so coming back shows the same screen with
-     * the same state and runs onResume() instead of mount().
+     * Keep each tab alive across tab switches. Leaving a tab parks its
+     * screens, component instances and all, the way a screen covered by a
+     * push is kept, so coming back shows the same screen with the same state
+     * and runs onResume() instead of mount().
      *
-     * Pass false for the older behaviour, where every tab tap replaces the
-     * current screen and the tab's screen is mounted afresh. Only the native
-     * tab chrome keeps tabs alive; a custom-drawn bar always replaces.
+     * Off by default: every tab tap replaces the current screen and the
+     * tab's screen is mounted afresh. Only the native tab chrome keeps tabs
+     * alive; a custom-drawn bar always replaces.
      */
     public function keepAlive(bool $keepAlive = true): self
     {

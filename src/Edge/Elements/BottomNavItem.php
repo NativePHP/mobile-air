@@ -41,7 +41,7 @@ class BottomNavItem extends Element
 
     /**
      * Set by the native tab chrome when the bar keeps its tabs alive
-     * (TabBar::keepAlive(), on by default). A tap then switches tabs
+     * (TabBar::keepAlive(), off by default). A tap then switches tabs
      * instead of replacing the current screen.
      */
     private bool $switchesTab = false;

@@ -80,8 +80,8 @@ class BottomNav extends Element
             $this->props['tab_presentation_configuration'] = $attrs['tabPresentationConfiguration'];
         }
 
-        // `keep-alive="false"` opts this bar out of keeping each tab's
-        // screens alive across tab switches (TabBar::keepAlive()).
+        // `keep-alive` opts this bar into keeping each tab's screens alive
+        // across tab switches (TabBar::keepAlive()). Off by default.
         if (isset($attrs['keepAlive'])) {
             $this->props['keep_alive'] = filter_var($attrs['keepAlive'], FILTER_VALIDATE_BOOLEAN);
         }

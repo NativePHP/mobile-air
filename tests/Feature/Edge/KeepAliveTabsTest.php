@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\View\View;
+use Native\Mobile\Edge\Elements\BottomNav;
 use Native\Mobile\Edge\Layouts\Builders\Tab;
 use Native\Mobile\Edge\Layouts\Builders\TabBar;
 use Native\Mobile\Edge\Layouts\NativeLayout;
@@ -12,13 +13,15 @@ use Native\Mobile\Testing\FakeBridge;
 /*
  * Keep-alive tabs: leaving a tab of the native tab bar parks its screens
  * (component instances and all) instead of unmounting them, and coming back
- * resumes them. These drive the real navigation loop through the fake
- * bridge, tapping the tab items the screens publish.
+ * resumes them. A bar opts in with TabBar::keepAlive(). These drive the real
+ * navigation loop through the fake bridge, tapping the tab items the screens
+ * publish.
  */
 
 class KeepAliveTabsLayout extends NativeLayout
 {
-    public static bool $keepAlive = true;
+    /** Null leaves keepAlive() uncalled, to get the default. */
+    public static ?bool $keepAlive = true;
 
     public function usesNativeChrome(): bool
     {
@@ -27,11 +30,16 @@ class KeepAliveTabsLayout extends NativeLayout
 
     public function tabBar(NativeComponent $screen): ?TabBar
     {
-        return TabBar::make()
+        $bar = TabBar::make()
             ->add(Tab::link('Home', '/home', icon: 'home'))
             ->add(Tab::link('Shop', '/shop', icon: 'cart'))
-            ->add(Tab::link('Profile', '/profile', icon: 'person'))
-            ->keepAlive(self::$keepAlive);
+            ->add(Tab::link('Profile', '/profile', icon: 'person'));
+
+        if (self::$keepAlive !== null) {
+            $bar->keepAlive(self::$keepAlive);
+        }
+
+        return $bar;
     }
 }
 
@@ -371,8 +379,8 @@ it('pops the showing tab to its root when it is selected again', function () {
     ]);
 });
 
-it('mounts a fresh screen on every tap when the bar opts out', function () {
-    KeepAliveTabsLayout::$keepAlive = false;
+it('mounts a fresh screen on every tap unless the bar opts in', function (?bool $keepAlive) {
+    KeepAliveTabsLayout::$keepAlive = $keepAlive;
 
     keepAliveRun('/home', [
         ['call' => 'increment'],
@@ -388,7 +396,12 @@ it('mounts a fresh screen on every tap when the bar opts out', function () {
         'mount Home#3',
         'unmount Home#3',
     ]);
-});
+
+    expect(FakeBridge::current()->lastPublish()['props'])->not->toHaveKey('keep_alive');
+})->with([
+    'by default' => [null],
+    'with keepAlive(false)' => [false],
+]);
 
 it('drops the parked tabs when a screen replaces its way out of the tab chrome', function () {
     keepAliveRun('/home', [
@@ -416,4 +429,21 @@ it('sends a tab switch, not a replace, from the tab items of a keep-alive bar', 
 
     expect($tree['type'])->toBe('native_root_tabs')
         ->and($tree['props']['keep_alive'] ?? false)->toBeTrue();
+});
+
+it('keeps tabs alive only when an inline bottom-nav asks for it', function (array $attrs, bool $keepsAlive) {
+    $nav = BottomNav::make();
+    $nav->applyAttributes($attrs);
+
+    expect(TabBar::fromElement($nav)->keepsAlive())->toBe($keepsAlive);
+})->with([
+    'no attribute' => [[], false],
+    'bare keep-alive' => [['keep-alive' => true], true],
+    'keep-alive="true"' => [['keep-alive' => 'true'], true],
+    'keep-alive="false"' => [['keep-alive' => 'false'], false],
+]);
+
+it('is off for a TabBar that never calls keepAlive()', function () {
+    expect(TabBar::make()->keepsAlive())->toBeFalse()
+        ->and(TabBar::make()->keepAlive()->keepsAlive())->toBeTrue();
 });
