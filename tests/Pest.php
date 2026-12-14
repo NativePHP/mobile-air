@@ -100,9 +100,14 @@ function streamClassNodes(string $type, string $class): array
         NativeElementCollector::openStreaming($type, ['class' => $class]);
         NativeElementCollector::closeStreaming();
 
-        $written = array_filter($GLOBALS['nphp_stream'], fn (array $call): bool => $call[0] !== 'close');
+        $nodes = [];
+        foreach ($GLOBALS['nphp_stream'] as $call) {
+            if ($call[0] !== 'close') {
+                $nodes[] = ['layout' => $call[2] ?? [], 'props' => $call[4] ?? []];
+            }
+        }
 
-        return array_values(array_map(fn (array $call): array => ['layout' => $call[2] ?? [], 'props' => $call[4] ?? []], $written));
+        return $nodes;
     } finally {
         unset($GLOBALS['nphp_stream']);
         NativeElementCollector::reset();

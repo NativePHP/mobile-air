@@ -389,10 +389,11 @@ it('sends dark:opacity-0 as a dark_opacity of 0, so the renderers can hide the n
     NativeElementCollector::open('column', ['class' => 'opacity-50 dark:opacity-0']);
     NativeElementCollector::close();
     $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+    $built = Column::make()->class('dark:opacity-0')->toArray(new CallbackRegistry);
 
     expect($tree['style']['opacity'])->toBe(0.5)
         ->and($tree['props']['dark_opacity'])->toBe(0.0)
-        ->and(Column::make()->class('dark:opacity-0')->toArray(new CallbackRegistry)['props']['dark_opacity'])->toBe(0.0);
+        ->and($built['props']['dark_opacity'])->toBe(0.0);
 });
 
 it('sends dark:opacity-0 from a breakpoint', function () {
