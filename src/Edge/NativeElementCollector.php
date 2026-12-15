@@ -72,6 +72,15 @@ class NativeElementCollector
     ];
 
     /**
+     * The props a breakpoint may drop, and the value that undoes each
+     * of them. The renderer folds a breakpoint over narrower ones,
+     * so any prop that is left out would stay as it was before.
+     */
+    protected const RESETTABLE_PROPS = [
+        'flex_reverse' => false,
+    ];
+
+    /**
      * Phase 1 — Blade-side key-path stack for the streaming render path.
      *
      * `<native:row native:key="row-{{ $i }}">` works the same way
@@ -528,6 +537,7 @@ class NativeElementCollector
                 + (isset($attrs['gradient']) ? static::buildGradientProps($attrs) : [])
                 + static::buildCornerRadiusProps($attrs)
                 + static::buildBorderProps($attrs)
+                + static::buildFlexProps($attrs)
                 + static::buildAnimationProps($attrs)
                 + static::buildHeroProps($attrs)
                 + static::buildLayoutAnimationProps($attrs)
@@ -634,6 +644,7 @@ class NativeElementCollector
                 + (isset($attrs['gradient']) ? static::buildGradientProps($attrs) : [])
                 + static::buildCornerRadiusProps($attrs)
                 + static::buildBorderProps($attrs)
+                + static::buildFlexProps($attrs)
                 + static::buildAnimationProps($attrs)
                 + static::buildHeroProps($attrs)
                 + static::buildLayoutAnimationProps($attrs)
@@ -808,7 +819,7 @@ class NativeElementCollector
             $layout['flex_wrap'] = (int) $attrs['flexWrap'];
         }
         if (isset($attrs['flexDirection'])) {
-            $layout['flex_direction'] = (int) $attrs['flexDirection'];
+            $layout['flex_direction'] = (int) $attrs['flexDirection'] % 2;
         }
         if (isset($attrs['aspectRatio'])) {
             $layout['aspect_ratio'] = (float) $attrs['aspectRatio'];
@@ -820,6 +831,9 @@ class NativeElementCollector
         // wins over any display class, like the HTML attribute it mirrors.
         if (! empty($attrs['hidden'])) {
             $layout['display'] = 1;
+        }
+        if (isset($attrs['overflow'])) {
+            $layout['overflow'] = (int) $attrs['overflow'];
         }
         if (isset($attrs['alignSelf']) && ($alignSelf = AlignSelf::parse($attrs['alignSelf'])) !== null) {
             $layout['align_self'] = $alignSelf;
@@ -1190,6 +1204,18 @@ class NativeElementCollector
     }
 
     /**
+     * A line that runs the other way rides the prop bag as `flex_reverse`,
+     * since the packed node has no room for it, and a renderer that has
+     * not learned it draws the plain row or column as it did before.
+     *
+     * @return array{flex_reverse?: true}
+     */
+    public static function buildFlexProps(array $attrs): array
+    {
+        return (int) ($attrs['flexDirection'] ?? 0) >= 2 ? ['flex_reverse' => true] : [];
+    }
+
+    /**
      * Responsive variants — the `md:` / `lg:` class buckets — as ONE
      * `_variants` prop: a JSON list of `{min, layout?, style?, props?}`
      * entries sorted by min-width. The native NodeView folds them over the
@@ -1245,6 +1271,10 @@ class NativeElementCollector
                         || $previous[$part][$key] !== $value,
                     ARRAY_FILTER_USE_BOTH,
                 );
+                if ($part === 'props') {
+                    $dropped = array_diff_key($previous['props'], $current['props']);
+                    $changed += array_intersect_key(self::RESETTABLE_PROPS, $dropped);
+                }
                 if ($changed !== []) {
                     $entry[$part] = $changed;
                 }
@@ -2062,13 +2092,19 @@ class NativeElementCollector
             $element->maxHeight((float) $attrs['maxHeight']);
         }
         if (isset($attrs['flexDirection'])) {
-            $element->flexDirection((int) $attrs['flexDirection']);
+            $element->flexDirection((int) $attrs['flexDirection'] % 2);
+        }
+        foreach (static::buildFlexProps($attrs) as $key => $value) {
+            $element->setProp($key, $value);
         }
         if (isset($attrs['display'])) {
             $element->display((int) $attrs['display']);
         }
         if (! empty($attrs['hidden'])) {
             $element->hidden();
+        }
+        if (isset($attrs['overflow'])) {
+            $element->overflow((int) $attrs['overflow']);
         }
         // Padding (uniform + directional from Tailwind classes)
         $uniformPadding = isset($attrs['padding']) && ! is_array($attrs['padding']) ? (float) $attrs['padding'] : null;

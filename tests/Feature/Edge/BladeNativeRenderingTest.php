@@ -180,7 +180,8 @@ function childIdsOf(string $view, array $data): array
     view($view, $data)->render();
     $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
 
-    $GLOBALS['nphpStreamed'] = [];
+    require_once __DIR__.'/../../Support/streaming-writer.php';
+    $GLOBALS['nphp_stream'] = [];
     NativeElementCollector::reset();
     NativeElementCollector::setCallbacks(new CallbackRegistry);
     NativeElementCollector::setStreaming(true);
@@ -194,35 +195,19 @@ function childIdsOf(string $view, array $data): array
     // streamed at depth 1.
     $depth = 0;
     $streamed = [];
-    foreach ($GLOBALS['nphpStreamed'] as [$call, $id]) {
-        if ($call !== 'close' && $depth === 1) {
-            $streamed[] = $id;
+    foreach ($GLOBALS['nphp_stream'] as $call) {
+        if ($call[0] !== 'close' && $depth === 1) {
+            $streamed[] = $call[5];
         }
-        $depth += match ($call) {
+        $depth += match ($call[0]) {
             'open' => 1,
             'close' => -1,
             default => 0,
         };
     }
+    unset($GLOBALS['nphp_stream']);
 
     return ['tree' => array_column($tree['children'] ?? [], 'id'), 'streamed' => $streamed];
-}
-
-if (! function_exists('nphp_node_open')) {
-    function nphp_node_open(string $type, ?array $layout, ?array $style, ?array $props, int $onPress, int $onLongPress, int $id): void
-    {
-        $GLOBALS['nphpStreamed'][] = ['open', $id];
-    }
-
-    function nphp_node_leaf(string $type, ?array $layout, ?array $style, ?array $props, int $onPress, int $onLongPress, int $id): void
-    {
-        $GLOBALS['nphpStreamed'][] = ['leaf', $id];
-    }
-
-    function nphp_node_close(): void
-    {
-        $GLOBALS['nphpStreamed'][] = ['close', 0];
-    }
 }
 
 it('keeps the ids of elements after an @if when the @if stops rendering', function () {

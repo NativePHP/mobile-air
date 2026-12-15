@@ -621,7 +621,9 @@ struct NodeDecorations: OptionSet {
         if (style?.bgColor ?? 0) != 0 || props.getColor("dark_bg_color", default: 0) != 0 || props.has("gradient_stops") {
             insert(.fill)
         }
-        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") {
+        // A rounded node clips what it holds to its corners, as it always
+        // has, and `overflow-hidden` clips a square one to its frame.
+        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || node.layout?.overflow == 1 {
             insert(.clip)
         }
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
@@ -654,7 +656,7 @@ struct NodeDecorations: OptionSet {
         // NodeStyleModifier leaves opacity to NodeAnimationModifier when the
         // node animates or binds it.
         if !animates, props.getString("opacity_sv", default: "").isEmpty,
-           (style?.opacity ?? 1) != 1 || props.getFloat("dark_opacity") > 0 {
+           (style?.opacity ?? 1) != 1 || props.has("dark_opacity") {
             insert(.opacity)
         }
         if animates || bound || transformed {

@@ -279,8 +279,13 @@ struct NodeStyleModifier: ViewModifier {
     // MARK: - Opacity
 
     private func resolvedOpacity(dark: Bool) -> Double {
-        let darkOpacity = dark ? props.getFloat("dark_opacity") : 0
-        if darkOpacity > 0 { return Double(darkOpacity) }
+        Self.opacity(style: style, props: props, dark: dark)
+    }
+
+    /// The node's `dark:opacity-*` in the dark, its own opacity otherwise.
+    /// Read by key rather than by value, so `dark:opacity-0` hides it.
+    static func opacity(style: NodeStyle?, props: GenericProps, dark: Bool) -> Double {
+        if dark, props.has("dark_opacity") { return Double(props.getFloat("dark_opacity")) }
         return Double(style?.opacity ?? 1)
     }
 }
@@ -338,8 +343,9 @@ private struct BlurFilterModifier: ViewModifier {
     }
 }
 
-/// Only clips when corner radius > 0. A zero-radius clipShape clips to a sharp
-/// rectangle which cuts off content that slightly overflows (e.g. Toggle switches).
+/// Clips to the corner radius when there is one. With none, the clip was
+/// asked for by `overflow-hidden`, so it cuts what overflows the frame,
+/// as CSS does; a square node without it lets that show (e.g. a Toggle).
 private struct ClipRadiusModifier: ViewModifier {
     let radius: CGFloat
     /// Per-corner radii, when the node used `rounded-<side>-*`. Wins over
@@ -353,7 +359,7 @@ private struct ClipRadiusModifier: ViewModifier {
         } else if radius > 0 {
             content.clipShape(RoundedRectangle(cornerRadius: radius))
         } else {
-            content
+            content.clipped()
         }
     }
 }
