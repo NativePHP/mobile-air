@@ -7,6 +7,7 @@ use Illuminate\Support\MessageBag;
 use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\ValidationException;
 use Illuminate\View\View;
+use Native\Mobile\Attributes\StaysBehind;
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\FieldErrors;
 
@@ -44,9 +45,11 @@ use Native\Mobile\Edge\FieldErrors;
  */
 trait ValidatesInput
 {
+    #[StaysBehind]
     protected ?MessageBag $errorBag = null;
 
     /** The last exception validate() / validateOnly() already recorded. */
+    #[StaysBehind]
     private ?ValidationException $recordedValidationException = null;
 
     /**

@@ -50,6 +50,7 @@ use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskTransport;
 use Native\Mobile\Support\GlobalEventTransport;
 use Native\Mobile\Support\NativeCallbacks;
+use Native\Mobile\Support\ThisCopy;
 use Native\Mobile\System;
 use Symfony\Component\VarDumper\Cloner\VarCloner;
 use Symfony\Component\VarDumper\Dumper\CliDumper;
@@ -112,6 +113,9 @@ abstract class NativeComponent
 
     /** @var \WeakMap<ValidationException, true>|null ValidationExceptions that left a handler of a component without ValidatesInput. */
     private static ?\WeakMap $nativeUnkeptValidation = null;
+
+    /** Set on the copy that the work of an async task runs on. Without a value it is in no other serialize() of a screen. */
+    private bool $nativeDetached;
 
     private ?NativeDumpException $dumpException = null;
 
@@ -1542,6 +1546,8 @@ abstract class NativeComponent
      */
     public function setNavBar(array $options): void
     {
+        $this->refuseOnCopy(__FUNCTION__);
+
         $this->nativePendingNavBarState = array_merge($this->nativePendingNavBarState, $options);
     }
 
@@ -1550,6 +1556,8 @@ abstract class NativeComponent
      */
     public function setTabBar(array $options): void
     {
+        $this->refuseOnCopy(__FUNCTION__);
+
         $this->nativePendingTabBarState = array_merge($this->nativePendingTabBarState, $options);
     }
 
@@ -1830,6 +1838,43 @@ abstract class NativeComponent
     public function __unset($name): void
     {
         unset($this->computedCache[$name]);
+    }
+
+    /**
+     * What serialize() takes of it: while the work of a task is serialized, what the
+     * app keeps on it, and otherwise what PHP takes of any object. It declares no
+     * return type, since a screen may use SerializesModels, where it has none.
+     *
+     * PHP asks this method first and so it no longer asks
+     * a `__sleep()`, so it is asked here as PHP would.
+     *
+     * @return array<array-key, mixed>
+     */
+    public function __serialize()
+    {
+        if (ThisCopy::$serializing) {
+            return ThisCopy::state($this);
+        }
+
+        $state = (array) $this;
+
+        if (! method_exists($this, '__sleep')) {
+            return $state;
+        }
+
+        $kept = [];
+
+        foreach ($this->__sleep() as $name) {
+            foreach ([$name, "\0".static::class."\0{$name}", "\0*\0{$name}"] as $key) {
+                if (array_key_exists($key, $state)) {
+                    $kept[$key] = $state[$key];
+
+                    break;
+                }
+            }
+        }
+
+        return $kept;
     }
 
     // ── Polling (#[Poll]) ────────────────────────────
@@ -3052,11 +3097,11 @@ abstract class NativeComponent
      * back on this component — sugar for {@see AsyncTask::dispatch()} that reads
      * naturally inside a handler:
      *
-     *     $this->async(static fn () => ExpensiveReport::build()->toArray())
+     *     $this->async(fn () => ExpensiveReport::build()->toArray())
      *         ->finished(fn ($result) => $this->report = $result);
      *
-     * The work MUST be a static closure — it runs in another interpreter and
-     * cannot capture `$this`. Mutate state from `->finished()`/`->failed()`.
+     * The work runs in another interpreter, and work that uses `$this` runs
+     * on a copy of it there. Mutate state from `->finished()`/`->failed()`.
      * `->failed()` also covers a task that never started or outran its timeout,
      * so a spinner started here always has something to switch it off.
      */
@@ -3947,6 +3992,8 @@ abstract class NativeComponent
             return $this;
         }
 
+        $this->refuseOnCopy(__FUNCTION__);
+
         // Navigation is a screen-level concern: a nested child forwards to
         // the screen so the intent lands where the runloop reads it (and
         // publishFinalState renders the full screen, not the child alone).
@@ -3966,6 +4013,8 @@ abstract class NativeComponent
 
     public function back(Transition|string|null $transition = null): static
     {
+        $this->refuseOnCopy(__FUNCTION__);
+
         // Screen-level concern — see navigate().
         if ($this->nativeParentComponent !== null) {
             $this->rootScreen()->back($transition);
@@ -4012,6 +4061,8 @@ abstract class NativeComponent
         if ($this->openedExternally($uri)) {
             return $this;
         }
+
+        $this->refuseOnCopy(__FUNCTION__);
 
         // Screen-level concern — see navigate().
         if ($this->nativeParentComponent !== null) {
@@ -4165,6 +4216,8 @@ abstract class NativeComponent
             return;
         }
 
+        $this->refuseOnCopy(__FUNCTION__);
+
         // Screen-level concern — see navigate().
         if ($this->nativeParentComponent !== null) {
             $this->rootScreen()->exitToWeb($uri);
@@ -4250,6 +4303,14 @@ abstract class NativeComponent
         }
 
         return true;
+    }
+
+    /** Throw on a copy, which has no router, parent or frame, what would be lost there without a word. */
+    private function refuseOnCopy(string $method): void
+    {
+        if (isset($this->nativeDetached)) {
+            throw new \LogicException("{$method}() cannot run here. The work of an async task runs on a copy of the screen, which reaches no other screen. Call it in finished() instead.");
+        }
     }
 
     // ── Parameter / data access ─────────────────────
@@ -5233,6 +5294,8 @@ abstract class NativeComponent
      */
     public function dispatch(string $event, mixed ...$params): ComponentEvent
     {
+        $this->refuseOnCopy(__FUNCTION__);
+
         $dispatch = new ComponentEvent($event, $params);
         $this->rootScreen()->nativePendingComponentEvents[] = [
             'source' => $this,
@@ -5362,6 +5425,8 @@ abstract class NativeComponent
      */
     public function emit(string $event, mixed ...$args): void
     {
+        $this->refuseOnCopy(__FUNCTION__);
+
         $parent = $this->nativeParentComponent;
 
         if ($parent !== null && isset($this->nativeChildEventBindings[$event])) {

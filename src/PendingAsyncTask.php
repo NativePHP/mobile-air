@@ -10,12 +10,11 @@ use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
 use Native\Mobile\Events\Async\AsyncTaskFinished;
 use Native\Mobile\Exceptions\AsyncTaskException;
-use Native\Mobile\Support\AsyncTaskCaptures;
 use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskRunner;
 use Native\Mobile\Support\AsyncTaskTransport;
 use Native\Mobile\Support\NativeCallbacks;
-use ReflectionFunction;
+use Native\Mobile\Support\ThisCopy;
 use Throwable;
 
 /**
@@ -25,12 +24,12 @@ use Throwable;
  * builders), or when `start()` is called explicitly.
  *
  * ```php
- * AsyncTask::dispatch(static fn () => slow())
+ * AsyncTask::dispatch(fn () => slow())
  *     ->finished(fn ($result) => $this->value = $result)   // component-scoped
  *     ->failed(fn (\Throwable $e) => $this->error = $e->getMessage());
  *
  * // Or, to react no matter which screen is showing (shared chrome, mini-player):
- * AsyncTask::dispatch(static fn () => slow())->shared('value-ready');
+ * AsyncTask::dispatch(fn () => slow())->shared('value-ready');
  * // ...handled anywhere via #[On('value-ready')] or ->on('value-ready', ...).
  * ```
  */
@@ -69,34 +68,10 @@ class PendingAsyncTask
         $this->work = $work;
     }
 
-    /**
-     * Build a pending task from a user closure. The closure must be static —
-     * it runs in a separate interpreter, so a `$this`-bound closure can't cross
-     * and is rejected here, in the handler, rather than failing silently later.
-     */
+    /** Build a pending task from a user closure. */
     public static function forClosure(Closure $work): self
     {
-        static::ensureStatic($work);
-
         return new self(['kind' => 'closure', 'closure' => new SerializableClosure($work)]);
-    }
-
-    /**
-     * Refuse a work closure that is bound to an object.
-     *
-     * @internal
-     *
-     * @throws \InvalidArgumentException when the closure is bound to an object
-     */
-    public static function ensureStatic(Closure $work): void
-    {
-        if ((new ReflectionFunction($work))->getClosureThis() !== null) {
-            throw new \InvalidArgumentException(
-                'The async work closure must be static (declare it `static function () { ... }`). '
-                .'It runs on a separate PHP thread and cannot capture $this or share component state. '
-                .'Use ->finished() to update state back on the UI thread.'
-            );
-        }
     }
 
     /** @internal The message of a task that passed its deadline. */
@@ -114,9 +89,9 @@ class PendingAsyncTask
      */
     public static function forTask(string $taskClass, array $args): self
     {
-        // Same reasoning as the static-closure guard: fail in the handler where
-        // the developer can see it, not as a generic ->failed() from a
-        // background thread whose only symptom is "Call to undefined method".
+        // Fail in the handler, where the developer can see it, not as
+        // a generic ->failed() from a background thread, where the
+        // only clue would be a "Call to undefined method" then.
         if (! method_exists($taskClass, 'handle')) {
             throw new \InvalidArgumentException(
                 "[{$taskClass}] must declare a handle() method to be dispatched as an async task. "
@@ -297,9 +272,9 @@ class PendingAsyncTask
     }
 
     /**
-     * The work envelope as it leaves this PHP. A capture that serialize()
-     * refuses throws in here, and so does one that it would write with
-     * no complaint and then lose on the way, as it does a resource.
+     * The work envelope as it leaves this PHP. What serialize() refuses
+     * throws in here, and so does what AsyncTaskCaptures refuses, as
+     * serialize() would write it and then lose it without a word.
      *
      * @param  int|string|null  $key  the key of the work in its group, which the message names
      *
@@ -307,27 +282,7 @@ class PendingAsyncTask
      */
     protected function serializedWork(int|string|null $key = null): string
     {
-        $work = $key === null ? 'The async work' : "The async work under [{$key}]";
-
-        try {
-            $resource = AsyncTaskCaptures::holdingResource($this->work);
-
-            if ($resource === null) {
-                return serialize($this->work);
-            }
-        } catch (Throwable $e) {
-            throw new \InvalidArgumentException(
-                "{$work} could not be serialized: ".rtrim($e->getMessage(), '.').'. '
-                .'What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work.',
-                0,
-                $e
-            );
-        }
-
-        throw new \InvalidArgumentException(
-            "{$work} could not be serialized: {$resource} holds a resource, such as an open file or a connection. "
-            .'A resource cannot leave this PHP. Open it inside the work instead.'
-        );
+        return (new ThisCopy)->serialize($this->work, ($key === null ? 'The async work' : "The async work under [{$key}]").' could not be serialized: ');
     }
 
     /**
@@ -407,7 +362,9 @@ class PendingAsyncTask
             // exist. That's an artifact of re-evaluating a test-file closure in
             // this process, not something a device does, and reproducing it here
             // would fail tests over a problem real dispatches don't have.
-            $work = $this->work['kind'] === 'task' ? unserialize($serialized) : $this->work;
+            $work = $this->work['kind'] === 'task'
+                ? unserialize($serialized)
+                : ['kind' => 'closure', 'closure' => ThisCopy::sendable(AsyncTaskRunner::closure($this->work))()];
 
             // Then round-trip the result exactly as the completion event would,
             // so a test can't pass on a value that wouldn't survive the hop.
