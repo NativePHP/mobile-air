@@ -84,6 +84,13 @@ class FakeBridge implements GatedBridge
      */
     public int $forceFullFrameEpoch = 0;
 
+    /**
+     * Whether a wait() for async tasks may read its events from
+     * this fake. A test that scripts them sets it. Otherwise
+     * a wait() is refused, as no outcome would ever come.
+     */
+    public bool $answersWaits = false;
+
     /** Counts of element-region lifecycle calls, for completeness. */
     public int $initCount = 0;
 

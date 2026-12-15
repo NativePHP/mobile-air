@@ -2,6 +2,10 @@
 
 namespace Native\Mobile\Support;
 
+use Closure;
+use Native\Mobile\Edge\NativeComponent;
+use ReflectionFunction;
+
 /**
  * Per-task scope metadata for async tasks, held in the persistent runtime's
  * static memory (survives between dispatches, like {@see NativeCallbacks}).
@@ -27,6 +31,9 @@ class AsyncTaskRegistry
 {
     /** @var array<string, array{origin: \WeakReference<object>|null, shared: string|null}> */
     protected static array $scopes = [];
+
+    /** @var array<string, true> the tasks of a group whose outcome has not come in, by id */
+    protected static array $groupTasks = [];
 
     public static function register(string $id, ?object $origin, ?string $shared = null): void
     {
@@ -58,9 +65,68 @@ class AsyncTaskRegistry
         unset(static::$scopes[$id]);
     }
 
+    /**
+     * Remember that a task belongs to a group, until it has
+     * its outcome. The outcome of such a task renders no
+     * frame unless a callback of the app runs for it.
+     */
+    public static function rememberGroupTask(string $id): void
+    {
+        static::$groupTasks[$id] = true;
+    }
+
+    /**
+     * Whether a task is one of a group, asked as an outcome of it comes in.
+     * This forgets the task, but not when the outcome is its timeout, as
+     * the work then goes on, and one more outcome comes once it ends.
+     */
+    public static function takeGroupTask(string $id, bool $timedOut = false): bool
+    {
+        $known = isset(static::$groupTasks[$id]);
+
+        if (! $timedOut) {
+            unset(static::$groupTasks[$id]);
+        }
+
+        return $known;
+    }
+
+    /**
+     * An async task's finished() or failed() as it runs for $screen, or null
+     * when it was written in a component that is no longer mounted there.
+     *
+     * One written in the screen or in a child that is
+     * mounted on it keeps its $this, and any other
+     * one is bound to the screen. A static one,
+     * and one with no screen run as written.
+     *
+     * @internal
+     */
+    public static function bound(Closure $callback, ?NativeComponent $screen): ?Closure
+    {
+        if ($screen === null) {
+            return $callback;
+        }
+
+        $reflection = new ReflectionFunction($callback);
+
+        if ($reflection->isStatic()) {
+            return $callback;
+        }
+
+        $owner = $reflection->getClosureThis();
+
+        if (! $owner instanceof NativeComponent) {
+            return Closure::bind($callback, $screen, $screen::class);
+        }
+
+        return in_array($owner, iterator_to_array($screen->componentTree(), false), true) ? $callback : null;
+    }
+
     /** Drop all scope metadata (test isolation). */
     public static function flush(): void
     {
         static::$scopes = [];
+        static::$groupTasks = [];
     }
 }

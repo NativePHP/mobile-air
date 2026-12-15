@@ -3,16 +3,28 @@
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
+use Illuminate\View\ViewException;
 use Native\Mobile\AsyncTask;
+use Native\Mobile\Edge\Element;
+use Native\Mobile\Edge\Elements\Column;
+use Native\Mobile\Edge\Elements\Text;
+use Native\Mobile\Edge\NativeComponent;
+use Native\Mobile\Edge\NativeRouter;
+use Native\Mobile\Edge\Transition;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
 use Native\Mobile\Events\Async\AsyncTaskFinished;
 use Native\Mobile\Exceptions\AsyncTaskException;
+use Native\Mobile\Exceptions\AsyncTaskWaitStoppedException;
 use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskTransport;
 use Native\Mobile\Testing\FakeBridge;
+use Native\Mobile\Testing\Native;
 use Symfony\Component\Process\Process;
+use Tests\Fixtures\Edge\MemoTone;
+use Tests\Support\AsyncScreenDouble;
 
 /**
  * What anything able to write to the spool could leave there: an object whose
@@ -60,12 +72,7 @@ afterEach(function () {
     FakeBridge::disable();
 
     // Clean the spool dirs between tests.
-    foreach (['payload', 'complete'] as $sub) {
-        $dir = AsyncTaskTransport::directory($sub);
-        if (is_dir($dir)) {
-            array_map('unlink', glob($dir.DIRECTORY_SEPARATOR.'*') ?: []);
-        }
-    }
+    emptyAsyncSpool();
 });
 
 it('round-trips a payload through the temp spool and consumes it on read', function () {
@@ -151,7 +158,7 @@ it('fails the dispatch when the app has no key to seal the task with', function 
     config(['app.key' => null]);
     app()->forgetInstance('encrypter');
 
-    $bridge = FakeBridge::enable()->respondTo('AsyncTask.Dispatch', ['success' => true]);
+    $bridge = asyncBridge();
     $error = null;
 
     AsyncTask::dispatch(static fn () => 'never runs')
@@ -401,4 +408,939 @@ it('leaves a jump runner that exited cleanly alone', function () {
     expect($event['event'])->toBe(AsyncTaskFinished::class)
         ->and($event['payload']['result'])->toBe('DONE')
         ->and(AsyncTaskTransport::drainJumpCompletion())->toBeNull();
+});
+
+/**
+ * A bridge that takes every dispatch, and hands out the events of its
+ * script, calling a closure for its event once it is read. Then it
+ * ends a loop with a shutdown, or sleeps the timeout of a wait.
+ */
+class WaitEventBridge extends FakeBridge
+{
+    /** @var list<array<string, mixed>|Closure(self): array<string, mixed>> */
+    protected array $script = [];
+
+    /** @var list<int> */
+    public array $timeouts = [];
+
+    public function __construct(protected bool $shutdownWhenDone = false)
+    {
+        $this->respondTo('AsyncTask.Dispatch', ['success' => true]);
+        $this->answersWaits = true;
+    }
+
+    /**
+     * Bind a new bridge in place of the fake of this test,
+     * and answer it, for the test to script. A shutdown
+     * ends a loop once its script is done, if asked.
+     */
+    public static function bind(bool $shutdownWhenDone = false): static
+    {
+        $bridge = new static($shutdownWhenDone);
+        app()->instance(FakeBridge::class, $bridge);
+
+        return $bridge;
+    }
+
+    /** @param  array<string, mixed>|Closure(self): array<string, mixed>  ...$events */
+    public function script(array|Closure ...$events): static
+    {
+        array_push($this->script, ...$events);
+
+        return $this;
+    }
+
+    /**
+     * The id of the task which the bridge was handed in the
+     * dispatch at $index, which counts from 0. A closure
+     * in a script reads ids with it, once they exist.
+     */
+    public function dispatched(int $index): string
+    {
+        return dispatched($this, 'id')[$index];
+    }
+
+    public function elementWaitEvent(int $timeoutMs): ?array
+    {
+        $this->timeouts[] = $timeoutMs;
+
+        if ($this->script !== []) {
+            $event = array_shift($this->script);
+
+            return $event instanceof Closure ? $event($this) : $event;
+        }
+
+        if ($this->shutdownWhenDone) {
+            return ['type' => NativeComponent::EVENT_SHUTDOWN];
+        }
+
+        if ($timeoutMs < 0 || $timeoutMs > 2000) {
+            throw new LogicException('The script is done, and this wait would last longer than a test may.');
+        }
+
+        usleep($timeoutMs * 1000);
+
+        return null;
+    }
+}
+
+/**
+ * A screen to wait on in the loop. Its begin button
+ * starts one task, the refresh one waits for two
+ * more, and the third one writes that it ran.
+ */
+class WaitingScreen extends NativeComponent
+{
+    /** @var list<string> */
+    public static array $log = [];
+
+    public function render(): Element
+    {
+        return Column::make(
+            Text::make('Begin')->onPress('begin'),
+            Text::make('Refresh')->onPress('refresh'),
+            Text::make('Other')->onPress('other'),
+        );
+    }
+
+    public function begin(): void
+    {
+        AsyncTask::dispatch(static fn () => 'runs elsewhere')->finished(function (string $result) {
+            static::$log[] = "other task: {$result}";
+        });
+    }
+
+    public function refresh(): void
+    {
+        $counts = AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => 2])->wait();
+
+        static::$log[] = 'waited: '.json_encode($counts);
+    }
+
+    public function other(): void
+    {
+        static::$log[] = 'tapped other';
+    }
+}
+
+/**
+ * A screen that waits in mount() for the numbers it draws.
+ * One which was cut short leaves the property without a
+ * value, so to render this screen after that throws.
+ */
+class WaitingMountScreen extends NativeComponent
+{
+    public array $counts;
+
+    public function mount(): void
+    {
+        $this->counts = AsyncTask::all(['users' => static fn () => 1])->wait();
+    }
+
+    public function render(): Element
+    {
+        return Column::make(Text::make("Users {$this->counts['users']}"));
+    }
+}
+
+/**
+ * A screen that counts its renders. Its start button runs what the test gave
+ * it, and each render can send a component event, which the loop flushes.
+ */
+class CountingScreen extends NativeComponent
+{
+    public int $renders = 0;
+
+    public bool $emits = false;
+
+    public ?Closure $onStart = null;
+
+    public function render(): Element
+    {
+        $this->renders++;
+
+        if ($this->emits) {
+            $this->dispatch('rendered');
+        }
+
+        return Column::make(Text::make('Start')->onPress('start'));
+    }
+
+    public function start(): void
+    {
+        ($this->onStart)($this);
+    }
+}
+
+/**
+ * Whether the work of a task is still in the spool.
+ * Its runner reads it once a context is free, so
+ * one whose work is gone does not run at all.
+ */
+function workIsSpooled(string $id): bool
+{
+    return is_file(payloadPath($id));
+}
+
+/**
+ * A screen with a router, marked as the live one.
+ * A device has both for any handler that runs,
+ * and a wait reads the events through them.
+ */
+function liveScreen(): AsyncScreenDouble
+{
+    $screen = new AsyncScreenDouble;
+    $screen->setRouter(new NativeRouter);
+
+    NativeComponent::markActive($screen);
+
+    return $screen;
+}
+
+/** A task class with arguments, for what a dispatch refuses in them. */
+class ArgumentsTask extends AsyncTask
+{
+    public function handle(int $month, mixed $held): string
+    {
+        return 'ran';
+    }
+}
+
+describe('what a dispatch refuses', function () {
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('is refused in the same words at every door, under the fake too, and nothing is dispatched', function (bool $faked, string $expected, string $work, string $holder, Closure $door, Closure $hold, string $reason) {
+        $bridge = WaitEventBridge::bind();
+        $fake = $faked ? AsyncTask::fake() : null;
+        $screen = liveScreen();
+        $refusal = null;
+
+        try {
+            $door($hold(), function (AsyncTaskException $e) use (&$refusal) {
+                $refusal = $e;
+            });
+        } catch (InvalidArgumentException $e) {
+            $refusal = $e;
+        }
+
+        expect($refusal)->toBeInstanceOf($expected)
+            ->and($refusal->getMessage())->toBe("{$work} could not be serialized: ".sprintf($reason, $holder))
+            ->and($refusal instanceof AsyncTaskException ? $refusal->originalClass() : $refusal::class)->toBe(InvalidArgumentException::class)
+            ->and($bridge->callsTo('AsyncTask.Dispatch'))->toBe([])
+            ->and($fake?->count())->toBe($faked ? 0 : null);
+    })->with([
+        'for real' => false,
+        'under the fake' => true,
+    ])->with([
+        'dispatch() and start()' => [
+            InvalidArgumentException::class, 'The async work', 'The captured variable $held',
+            fn (mixed $held) => AsyncTask::dispatch(static fn () => $held)->start(),
+        ],
+        'dispatch(), let go of' => [
+            AsyncTaskException::class, 'The async work', 'The captured variable $held',
+            fn (mixed $held, Closure $failed) => AsyncTask::dispatch(static fn () => $held)->failed($failed),
+        ],
+        'a task class and start()' => [
+            InvalidArgumentException::class, 'The async work', 'Argument 2 of '.ArgumentsTask::class.'::dispatch()',
+            fn (mixed $held) => ArgumentsTask::dispatch(1, $held)->start(),
+        ],
+        'a task class, let go of' => [
+            AsyncTaskException::class, 'The async work', 'Argument 2 of '.ArgumentsTask::class.'::dispatch()',
+            fn (mixed $held, Closure $failed) => ArgumentsTask::dispatch(1, $held)->failed($failed),
+        ],
+        'all() and start()' => [
+            InvalidArgumentException::class, 'The async work under [orders]', 'The captured variable $held',
+            fn (mixed $held) => AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $held])->start(),
+        ],
+        'all() and wait()' => [
+            InvalidArgumentException::class, 'The async work under [orders]', 'The captured variable $held',
+            fn (mixed $held) => AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $held])->wait(),
+        ],
+        'all(), let go of' => [
+            AsyncTaskException::class, 'The async work under [orders]', 'The captured variable $held',
+            fn (mixed $held, Closure $failed) => AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $held])->failed($failed),
+        ],
+        'the first closure of all()' => [
+            InvalidArgumentException::class, 'The async work under [users]', 'The captured variable $held',
+            fn (mixed $held) => AsyncTask::all(['users' => static fn () => $held, 'orders' => static fn () => 1])->start(),
+        ],
+    ])->with([
+        'an open file' => [
+            fn () => fopen('php://memory', 'r'),
+            '%s holds a resource, such as an open file or a connection. A resource cannot leave this PHP. Open it inside the work instead.',
+        ],
+        'a Generator' => [
+            fn () => (static fn () => yield 'row')(),
+            "Serialization of 'Generator' is not allowed. What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work.",
+        ],
+    ]);
+
+    it('is refused in the same words for a closure that is not static, at dispatch() and at all()', function (Closure $door) {
+        expect(fn () => $door(fn () => 'bound to the test'))->toThrow(
+            InvalidArgumentException::class,
+            'The async work closure must be static (declare it `static function () { ... }`). '
+            .'It runs on a separate PHP thread and cannot capture $this or share component state. '
+            .'Use ->finished() to update state back on the UI thread.'
+        );
+    })->with([
+        'dispatch()' => fn (Closure $work) => AsyncTask::dispatch($work),
+        'all()' => fn (Closure $work) => AsyncTask::all([static fn () => 1, $work]),
+    ]);
+
+    it('does not look at a static variable that the work declares, as that does not go along', function () {
+        $bridge = asyncBridge();
+        $work = static function () {
+            static $file;
+
+            return get_resource_type($file ??= fopen('php://memory', 'r'));
+        };
+
+        $work();
+        AsyncTask::dispatch($work);
+
+        expect($bridge->callsTo('AsyncTask.Dispatch'))->toHaveCount(1);
+    });
+
+    it('lets captures without a resource through, objects that hold each other among them', function () {
+        $bridge = asyncBridge();
+        $parent = new stdClass;
+        $parent->child = new stdClass;
+        $parent->child->parent = $parent;
+        $when = new DateTimeImmutable('2026-10-10');
+
+        AsyncTask::dispatch(static fn () => [$parent->child->parent === $parent, $when->format('Y'), MemoTone::Calm->value]);
+
+        expect($bridge->callsTo('AsyncTask.Dispatch'))->toHaveCount(1);
+    });
+});
+
+describe('AsyncTask::all() through the bridge', function () {
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('drops the tasks that have not started at its first failure, so they never run, and the outcome of one that started', function () {
+        asyncBridge();
+        $screen = new AsyncScreenDouble;
+        NativeComponent::markActive($screen);
+        $failures = [];
+        $finished = false;
+
+        $group = AsyncTask::all(array_fill(0, 6, static fn () => 'runs elsewhere'))
+            ->finished(function () use (&$finished) {
+                $finished = true;
+            })
+            ->failed(function (AsyncTaskException $e) use (&$failures) {
+                $failures[] = $e->getMessage();
+            });
+        $group->start();
+        $ids = array_values($group->ids());
+
+        // Four background contexts start the first
+        // four tasks, as a device does, and the
+        // other two wait for one to be free.
+        foreach (array_slice($ids, 0, 4) as $id) {
+            AsyncTaskTransport::readPayload($id);
+        }
+
+        $screen->fireEvent(failedEvent($ids[0], 'The first failed.'));
+
+        // The task that started finishes
+        // after the failure, and that
+        // outcome is dropped then.
+        $screen->fireEvent(finishedEvent($ids[1], 'late'));
+
+        expect($failures)->toBe(['The first failed.'])
+            ->and($finished)->toBeFalse()
+            ->and(workIsSpooled($ids[4]))->toBeFalse()
+            ->and(workIsSpooled($ids[5]))->toBeFalse()
+            ->and(AsyncTaskTransport::readPayload($ids[4]))->toBeNull();
+    });
+
+    it('hands each task the deadline of the group, and starts them in the order of the keys', function () {
+        $bridge = asyncBridge();
+
+        $group = AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2])->timeout(30);
+        $group->start();
+
+        expect(dispatched($bridge, 'timeout'))->toBe([30, 30])
+            ->and(dispatched($bridge, 'id'))->toBe(array_values($group->ids()))
+            ->and(array_keys($group->ids()))->toBe(['a', 'b']);
+    });
+
+    it('fails the group when a task is refused, and the tasks after it never start', function () {
+        $dispatched = 0;
+        $bridge = FakeBridge::enable()->respondTo('AsyncTask.Dispatch', function () use (&$dispatched) {
+            return ['success' => ++$dispatched === 1];
+        });
+        $failures = [];
+
+        AsyncTask::all([static fn () => 1, static fn () => 2, static fn () => 3])
+            ->failed(function (AsyncTaskException $e) use (&$failures) {
+                $failures[] = $e->getMessage();
+            });
+
+        expect($failures)->toBe(['The async task could not be started — the background lane is not available.'])
+            ->and($bridge->callsTo('AsyncTask.Dispatch'))->toHaveCount(2);
+    });
+});
+
+describe('wait() on the events of the screens', function () {
+    beforeEach(function () {
+        $this->screen = liveScreen();
+        $this->router = NativeComponent::activeRouter();
+    });
+
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('takes the outcomes of its tasks, runs finished() inside the wait, and gives the results in the order of the keys', function () {
+        $bridge = WaitEventBridge::bind()->script(
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(1), ['open' => 2]),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(0), 5),
+        );
+        $order = [];
+
+        $results = AsyncTask::all(['users' => static fn () => 'runs elsewhere', 'orders' => static fn () => 'runs elsewhere'])
+            ->timeout(30)
+            ->finished(function (array $results) use (&$order) {
+                $order[] = $results;
+            })
+            ->wait();
+
+        $order[] = 'returned';
+
+        expect($results)->toBe(['users' => 5, 'orders' => ['open' => 2]])
+            ->and($order)->toBe([['users' => 5, 'orders' => ['open' => 2]], 'returned'])
+            ->and($bridge->timeouts[0])->toBeGreaterThan(30_900)->toBeLessThanOrEqual(31_000)
+            ->and(AsyncTaskRegistry::scope($bridge->dispatched(0)))->toBeNull()
+            ->and(AsyncTaskRegistry::scope($bridge->dispatched(1)))->toBeNull()
+            ->and(AsyncTaskRegistry::takeGroupTask($bridge->dispatched(0)))->toBeFalse();
+    });
+
+    it('sets a tap and the outcome of another task aside, in the order they came, and runs neither', function () {
+        $other = null;
+        $bridge = WaitEventBridge::bind();
+
+        AsyncTask::dispatch(static fn () => 'runs elsewhere')->finished(function ($result) use (&$other) {
+            $other = $result;
+        });
+
+        $bridge->script(
+            tapEvent('other'),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(0), 'done'),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(1), 1),
+        );
+
+        $results = AsyncTask::all(['a' => static fn () => 1])->wait();
+
+        expect($results)->toBe(['a' => 1])
+            ->and($other)->toBeNull()
+            ->and($this->router->takeCarriedEvent())->toBe(tapEvent('other'))
+            ->and($this->router->takeCarriedEvent())->toBe(finishedEvent($bridge->dispatched(0), 'done'))
+            ->and($this->router->takeCarriedEvent())->toBeNull();
+    });
+
+    it('takes outcomes that were set aside before it began, and leaves the rest', function () {
+        $bridge = WaitEventBridge::bind();
+        $group = AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2]);
+        $group->start();
+
+        $this->router->putBack(finishedEvent($group->ids()['a'], 1), tapEvent('other'));
+        $bridge->script(finishedEvent($group->ids()['b'], 2));
+
+        expect($group->wait())->toBe(['a' => 1, 'b' => 2])
+            ->and($this->router->takeCarriedEvent())->toBe(tapEvent('other'))
+            ->and($this->router->takeCarriedEvent())->toBeNull();
+    });
+
+    it('gives the results of a group that another screen started, and runs finished() for that screen', function () {
+        $bridge = WaitEventBridge::bind();
+        $group = AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2])->timeout(1)->finished(function (array $results) {
+            $this->result = $results;
+        });
+        $group->start();
+
+        $current = liveScreen();
+        $bridge->script(finishedEvent($group->ids()['a'], 1), finishedEvent($group->ids()['b'], 2));
+
+        expect($group->wait())->toBe(['a' => 1, 'b' => 2])
+            ->and($this->screen->result)->toBe(['a' => 1, 'b' => 2])
+            ->and($current->result)->toBeNull();
+    });
+
+    it('gives the results that came in while another screen was up, through the loop or through the wait there', function () {
+        $bridge = WaitEventBridge::bind();
+        $start = fn () => tap(AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2])->timeout(1)->finished(function (array $results) {
+            $this->result = $results;
+        }))->start();
+
+        $settled = $start();
+        $halfway = $start();
+        $current = liveScreen();
+
+        $current->fireEvent(finishedEvent($settled->ids()['a'], 1));
+        $current->fireEvent(finishedEvent($settled->ids()['b'], 2));
+        $current->fireEvent(finishedEvent($halfway->ids()['b'], 2));
+
+        expect($settled->wait())->toBe(['a' => 1, 'b' => 2])
+            ->and($this->screen->result)->toBeNull()
+            ->and($current->result)->toBeNull();
+
+        $bridge->script(finishedEvent($halfway->ids()['a'], 1));
+
+        expect($halfway->wait())->toBe(['a' => 1, 'b' => 2])
+            ->and($this->screen->result)->toBe(['a' => 1, 'b' => 2])
+            ->and($current->result)->toBeNull();
+    });
+
+    it('throws the failure that failed() never got, as its screen was covered by then', function () {
+        WaitEventBridge::bind();
+        $group = AsyncTask::all(['a' => static fn () => 1])->timeout(1)->failed(function (AsyncTaskException $e) {
+            $this->error = $e->getMessage();
+        });
+        $group->start();
+
+        $current = liveScreen();
+        $current->fireEvent(failedEvent($group->ids()['a'], 'No network.'));
+
+        expect(fn () => $group->wait())->toThrow(AsyncTaskException::class, 'No network.')
+            ->and($this->screen->error)->toBeNull()
+            ->and($current->error)->toBeNull();
+    });
+
+    it('gives the outcome again once the loop has delivered it, and runs finished() once', function () {
+        $bridge = WaitEventBridge::bind();
+        $finished = 0;
+
+        $group = AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2])->finished(function () use (&$finished) {
+            $finished++;
+        });
+        $group->start();
+
+        $this->screen->fireEvent(finishedEvent($group->ids()['a'], 1));
+        $this->screen->fireEvent(finishedEvent($group->ids()['b'], 2));
+
+        expect($group->wait())->toBe(['a' => 1, 'b' => 2])
+            ->and($finished)->toBe(1)
+            ->and($bridge->timeouts)->toBe([])
+            ->and(AsyncTaskRegistry::takeGroupTask($group->ids()['a']))->toBeFalse();
+    });
+
+    it('waits only for the tasks the loop has not delivered yet', function () {
+        $bridge = WaitEventBridge::bind();
+        $group = AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2]);
+        $group->start();
+
+        $this->screen->fireEvent(finishedEvent($group->ids()['a'], 1));
+        $bridge->script(finishedEvent($group->ids()['b'], 2));
+
+        expect($group->wait())->toBe(['a' => 1, 'b' => 2])
+            ->and($bridge->timeouts)->toHaveCount(1);
+    });
+
+    it('fails at once, with what start() threw, for a group that could not start', function () {
+        $bridge = WaitEventBridge::bind();
+        $lines = (static fn () => yield 'row')();
+        $group = AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $lines])->timeout(1);
+
+        expect(fn () => $group->start())->toThrow(InvalidArgumentException::class, 'The async work under [orders]')
+            ->and(fn () => $group->wait())->toThrow(InvalidArgumentException::class, 'The async work under [orders]')
+            ->and($bridge->timeouts)->toBe([]);
+    });
+
+    it('fails at once, with what a first wait threw, when that one was stopped', function () {
+        $bridge = WaitEventBridge::bind()->script(['type' => NativeComponent::EVENT_SHUTDOWN]);
+        $group = AsyncTask::all(['a' => static fn () => 1])->timeout(1);
+
+        expect(fn () => $group->wait())->toThrow(AsyncTaskWaitStoppedException::class)
+            ->and(fn () => $group->wait())->toThrow(AsyncTaskWaitStoppedException::class)
+            ->and($bridge->timeouts)->toHaveCount(1);
+    });
+
+    it('gives back null after the loop gave failed() the failure, and throws it without failed()', function () {
+        WaitEventBridge::bind();
+
+        $handled = AsyncTask::all(['a' => static fn () => 1])->failed(fn () => null);
+        $handled->start();
+        $this->screen->fireEvent(failedEvent($handled->ids()['a'], 'No network.'));
+
+        $thrown = AsyncTask::all(['a' => static fn () => 1]);
+        $thrown->start();
+        $this->screen->fireEvent(failedEvent($thrown->ids()['a'], 'No network.'));
+
+        expect($handled->wait())->toBeNull()
+            ->and(fn () => $thrown->wait())->toThrow(AsyncTaskException::class, 'No network.');
+    });
+
+    it('gives failed() the first failure, drops the work of each task with no outcome, reads no further, and gives back null', function () {
+        $finished = false;
+        $failures = [];
+        $bridge = WaitEventBridge::bind()->script(
+            fn (WaitEventBridge $bridge) => failedEvent($bridge->dispatched(1), 'The orders failed.'),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(0), 1),
+        );
+
+        $result = AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => 2, 'more' => static fn () => 3])
+            ->finished(function () use (&$finished) {
+                $finished = true;
+            })
+            ->failed(function (AsyncTaskException $e) use (&$failures) {
+                $failures[] = [$e->getMessage(), $e->originalClass()];
+            })
+            ->wait();
+
+        expect($result)->toBeNull()
+            ->and($failures)->toBe([['The orders failed.', 'DomainException']])
+            ->and($finished)->toBeFalse()
+            ->and($bridge->timeouts)->toHaveCount(1)
+            ->and(workIsSpooled($bridge->dispatched(1)))->toBeFalse()
+            ->and(workIsSpooled($bridge->dispatched(0)))->toBeFalse()
+            ->and(workIsSpooled($bridge->dispatched(2)))->toBeFalse();
+    });
+
+    it('ends at a hot reload or a shutdown, sets that event aside for the loop, and runs no callback', function (int $type) {
+        $ran = false;
+        WaitEventBridge::bind()->script(tapEvent('other'), ['type' => $type]);
+
+        $group = AsyncTask::all(['a' => static fn () => 1])
+            ->finished(function () use (&$ran) {
+                $ran = true;
+            })
+            ->failed(function () use (&$ran) {
+                $ran = true;
+            });
+
+        expect(fn () => $group->wait())->toThrow(AsyncTaskWaitStoppedException::class, 'The app is closing or reloading.')
+            ->and($ran)->toBeFalse()
+            ->and(AsyncTaskRegistry::scope($group->ids()['a']))->toBeNull()
+            ->and($this->router->takeCarriedEvent())->toBe(tapEvent('other'))
+            ->and($this->router->takeCarriedEvent())->toBe(['type' => $type]);
+    })->with([
+        'a hot reload' => NativeComponent::EVENT_HOT_RELOAD,
+        'a shutdown' => NativeComponent::EVENT_SHUTDOWN,
+    ]);
+
+    it('reads what was put back before it as it reads a new event, up to a hot reload that stopped an earlier wait', function () {
+        $bridge = WaitEventBridge::bind()->script(['type' => NativeComponent::EVENT_HOT_RELOAD]);
+        $group = AsyncTask::all(['a' => static fn () => 1]);
+        $group->start();
+
+        expect(fn () => AsyncTask::all([static fn () => 2])->wait())->toThrow(AsyncTaskWaitStoppedException::class);
+
+        $this->router->putBack(finishedEvent($group->ids()['a'], 1));
+
+        expect($group->wait())->toBe(['a' => 1])
+            ->and(fn () => AsyncTask::all([static fn () => 3])->wait())->toThrow(AsyncTaskWaitStoppedException::class)
+            ->and($bridge->timeouts)->toHaveCount(1)
+            ->and($this->router->takeCarriedEvent())->toBe(['type' => NativeComponent::EVENT_HOT_RELOAD]);
+    });
+
+    it('fails the group with the timeout of a task a second past its deadline, and drops the work of each task left', function () {
+        $failure = null;
+        $bridge = WaitEventBridge::bind()->script(fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(0), 1));
+
+        $result = AsyncTask::all(['quick' => static fn () => 1, 'slow' => static fn () => 2])
+            ->timeout(1)
+            ->failed(function (AsyncTaskException $e) use (&$failure) {
+                $failure = $e;
+            })
+            ->wait();
+
+        expect($result)->toBeNull()
+            ->and($failure->getMessage())->toBe('The async task did not complete within 1 seconds.')
+            ->and($failure->originalClass())->toBe('RuntimeException')
+            ->and(workIsSpooled($bridge->dispatched(1)))->toBeFalse();
+    });
+
+    it('reads with no deadline for tasks that have none', function () {
+        $bridge = WaitEventBridge::bind()->script(
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(0), 1),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(1), 2),
+        );
+
+        AsyncTask::all([static fn () => 1, static fn () => 2])->timeout(0)->wait();
+
+        expect($bridge->timeouts)->toBe([-1, -1]);
+    });
+
+    it('reads the outcomes that runners of the dev machine spool, through the same events', function () {
+        $ids = [(string) Str::uuid(), (string) Str::uuid()];
+
+        File::ensureDirectoryExists(AsyncTaskTransport::directory('complete'));
+
+        foreach ($ids as $place => $id) {
+            $path = AsyncTaskTransport::directory('complete').DIRECTORY_SEPARATOR.$id.'.json';
+
+            file_put_contents($path, json_encode(['event' => AsyncTaskFinished::class, 'payload' => ['id' => $id, 'result' => $place]]));
+            touch($path, time() - 10 + $place);
+        }
+
+        expect(AsyncTaskTransport::wait($ids, 0))->toBe([$ids[0] => 0, $ids[1] => 1]);
+    });
+});
+
+describe('wait() in a handler', function () {
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('takes the outcomes of the group, and the loop then handles the tap and the other outcome it put back, in their order', function () {
+        WaitingScreen::$log = [];
+
+        WaitEventBridge::bind(shutdownWhenDone: true)->script(
+            tapEvent('begin'),
+            tapEvent('refresh'),
+            tapEvent('other'),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(0), 'done'),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(1), 1),
+            fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched(2), 2),
+        );
+
+        $screen = new WaitingScreen;
+        $screen->setRouter(new NativeRouter);
+        $screen->runLoop();
+
+        expect(WaitingScreen::$log)->toBe(['waited: {"users":1,"orders":2}', 'tapped other', 'other task: done']);
+    });
+});
+
+describe('wait() in a test of an app', function () {
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('is refused at once on the fake bridge, with a message that names AsyncTask::fake()', function (Closure $wait) {
+        $started = microtime(true);
+
+        expect($wait)->toThrow(AsyncTaskException::class, 'Call AsyncTask::fake() in the test')
+            ->and(microtime(true) - $started)->toBeLessThan(1.0);
+    })->with([
+        'in a handler' => fn () => Native::test(WaitingScreen::class)->call('refresh'),
+        'in mount()' => fn () => Native::test(WaitingMountScreen::class),
+        'for a group that started before it' => function () {
+            asyncBridge();
+            $screen = liveScreen();
+            $group = AsyncTask::all([static fn () => 1])->timeout(2);
+            $group->start();
+
+            $group->wait();
+        },
+    ]);
+
+    it('gives the results under AsyncTask::fake()', function () {
+        AsyncTask::fake();
+        WaitingScreen::$log = [];
+
+        Native::test(WaitingScreen::class)->call('refresh');
+
+        expect(WaitingScreen::$log)->toBe(['waited: {"users":1,"orders":2}']);
+    });
+});
+
+describe('wait() that a hot reload or a shutdown stops', function () {
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+        @unlink(storage_path('framework/.hot_restart'));
+    });
+
+    it('reports nothing and paints nothing, and the loop then acts on the event', function (string $screen, array $events, int $frames, int $type) {
+        Exceptions::fake();
+        $bridge = WaitEventBridge::bind()->script(...[...$events, ['type' => $type]]);
+
+        (new NativeRouter)->start($screen);
+
+        Exceptions::assertNothingReported();
+
+        expect($bridge->publishes)->toHaveCount($frames)
+            ->and($bridge->timeouts)->toHaveCount(count($events) + 1)
+            ->and(is_file(storage_path('framework/.hot_restart')))->toBe($type === NativeComponent::EVENT_HOT_RELOAD);
+    })->with([
+        'in a handler' => [WaitingScreen::class, [tapEvent('refresh')], 1],
+        'in a handler, after other events' => [WaitingScreen::class, [tapEvent('refresh'), tapEvent('other'), tapEvent('other')], 1],
+        'in mount()' => [WaitingMountScreen::class, [], 0],
+        'in mount(), after another event' => [WaitingMountScreen::class, [tapEvent('other')], 0],
+    ])->with([
+        'a hot reload' => NativeComponent::EVENT_HOT_RELOAD,
+        'a shutdown' => NativeComponent::EVENT_SHUTDOWN,
+    ]);
+
+    it('is no error to the error screen, also when a view wrapped what the wait threw', function (Throwable $e) {
+        Exceptions::fake();
+        $bridge = FakeBridge::enable();
+
+        (new AsyncScreenDouble)->renderErrorScreen($e);
+
+        Exceptions::assertNothingReported();
+
+        expect($bridge->publishes)->toBe([]);
+    })->with([
+        'as it was thrown' => fn () => new AsyncTaskWaitStoppedException,
+        'in the exception of a view' => fn () => new ViewException('In a view.', 0, 1, __FILE__, __LINE__, new AsyncTaskWaitStoppedException),
+    ]);
+
+    it('survives the transition of a handler that navigated before it waited', function (int $type) {
+        $bridge = WaitEventBridge::bind();
+        $screen = liveScreen();
+        $router = NativeComponent::activeRouter();
+        (new ReflectionProperty(NativeRouter::class, 'deferredTransition'))->setValue($router, Transition::Fade);
+
+        $bridge->script(tapEvent('other'), ['type' => $type]);
+
+        expect(fn () => AsyncTask::all([static fn () => 1])->wait())->toThrow(AsyncTaskWaitStoppedException::class);
+
+        $router->flushDeferredTransition();
+
+        expect($router->takeCarriedEvent())->toBe(['type' => $type])
+            ->and($router->takeCarriedEvent())->toBeNull();
+    })->with([
+        'a hot reload' => NativeComponent::EVENT_HOT_RELOAD,
+        'a shutdown' => NativeComponent::EVENT_SHUTDOWN,
+    ]);
+});
+
+describe('the renders of a group', function () {
+    /**
+     * Tap the start button of a screen, which runs $start. Hand the
+     * loop $events, and answer how often it rendered after that.
+     */
+    function rendersAfter(CountingScreen $screen, Closure $start, array $events): int
+    {
+        WaitEventBridge::bind(shutdownWhenDone: true)->script(tapEvent('start'), ...$events);
+
+        $screen->onStart = $start;
+        $screen->setRouter(new NativeRouter);
+        $screen->runLoop();
+
+        // One for the first frame, and one for the tap.
+        return $screen->renders - 2;
+    }
+
+    /** The outcomes of tasks that were dispatched as number $from up to $to. */
+    function outcomesOf(int $from, int $to): array
+    {
+        return array_map(fn (int $index) => fn (WaitEventBridge $bridge) => finishedEvent($bridge->dispatched($index), $index), range($from, $to));
+    }
+
+    /** The failure that native posts for task $index at its deadline, as PHP handed it over. */
+    function timeoutOf(int $index): Closure
+    {
+        return fn (WaitEventBridge $bridge) => [
+            'type' => 20,
+            'event' => AsyncTaskFailed::class,
+            'payload' => dispatched($bridge, 'timeoutPayload')[$index],
+        ];
+    }
+
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('renders once for a group of eight, as it finishes or as it fails', function (Closure $events) {
+        $start = fn (CountingScreen $screen) => AsyncTask::all(array_fill(0, 8, static fn () => 1))->finished(fn () => null)->failed(fn () => null);
+
+        expect(rendersAfter(new CountingScreen, $start, $events()))->toBe(1);
+    })->with([
+        'every task finishes' => fn () => outcomesOf(0, 7),
+        'the third task fails' => fn () => [
+            ...outcomesOf(0, 1),
+            fn (WaitEventBridge $bridge) => failedEvent($bridge->dispatched(2), 'No network.'),
+            ...outcomesOf(3, 7),
+        ],
+        'the third task times out, and its work ends after that' => fn () => [...outcomesOf(0, 1), timeoutOf(2), ...outcomesOf(2, 7)],
+    ]);
+
+    it('renders nothing for the late outcome of a task that timed out in a wait', function () {
+        $start = function () {
+            try {
+                AsyncTask::all([static fn () => 1])->wait();
+            } catch (AsyncTaskException) {
+                // The app goes on without the results.
+            }
+        };
+
+        expect(rendersAfter(new CountingScreen, $start, [timeoutOf(0), ...outcomesOf(0, 0)]))->toBe(0);
+    });
+
+    it('forgets a task that timed out once its work has ended', function () {
+        rendersAfter(new CountingScreen, fn () => AsyncTask::all([static fn () => 1]), [timeoutOf(0), ...outcomesOf(0, 0)]);
+
+        expect(AsyncTaskRegistry::takeGroupTask(app(FakeBridge::class)->dispatched(0)))->toBeFalse();
+    });
+
+    it('renders nothing for outcomes that run no callback of the app', function (Closure $start) {
+        expect(rendersAfter(new CountingScreen, $start, outcomesOf(0, 1)))->toBe(0);
+    })->with([
+        'it has none' => fn () => AsyncTask::all([static fn () => 1, static fn () => 2]),
+        'its screen is covered' => function (CountingScreen $screen) {
+            $covered = liveScreen();
+
+            AsyncTask::all([static fn () => 1, static fn () => 2])->finished(fn () => null);
+
+            NativeComponent::markActive($screen);
+        },
+        'its child has gone' => fn () => AsyncTask::all([static fn () => 1, static fn () => 2])
+            ->finished((fn () => fn () => null)->call(new AsyncScreenDouble)),
+    ]);
+
+    it('renders for each outcome while a component event waits to be delivered', function () {
+        $screen = new CountingScreen;
+        $screen->emits = true;
+
+        expect(rendersAfter($screen, fn () => AsyncTask::all([static fn () => 1, static fn () => 2, static fn () => 3]), outcomesOf(0, 2)))->toBe(3);
+    });
+
+    it('still renders for the outcome of a single task, whatever it runs', function () {
+        expect(rendersAfter(new CountingScreen, fn () => AsyncTask::dispatch(static fn () => 1), outcomesOf(0, 0)))->toBe(1);
+    });
+});
+
+describe('the callbacks of a group', function () {
+    afterEach(function () {
+        NativeComponent::restoreActive(null);
+    });
+
+    it('runs a finished() that a child wrote against that child, as each task finishes on the screen', function () {
+        asyncBridge();
+        $child = new AsyncScreenDouble;
+        $screen = (new AsyncScreenDouble)->withChildren($child);
+        NativeComponent::markActive($screen);
+
+        $group = AsyncTask::all(['a' => static fn () => 1, 'b' => static fn () => 2])
+            ->finished((fn () => function (array $results) {
+                $this->result = $results;
+            })->call($child));
+        $group->start();
+
+        $screen->fireEvent(finishedEvent($group->ids()['b'], 2));
+        $screen->fireEvent(finishedEvent($group->ids()['a'], 1));
+
+        expect($child->result)->toBe(['a' => 1, 'b' => 2])
+            ->and($screen->result)->toBeNull();
+    });
+
+    it('binds any other closure to the screen, for finished() and for failed()', function () {
+        asyncBridge();
+        $screen = new AsyncScreenDouble;
+        NativeComponent::markActive($screen);
+
+        $finished = AsyncTask::all(['a' => static fn () => 1])->finished(function (array $results) {
+            $this->result = $results;
+        });
+        $finished->start();
+
+        $failed = AsyncTask::all(['a' => static fn () => 1])->failed(function (AsyncTaskException $e) {
+            $this->error = $e->getMessage();
+        });
+        $failed->start();
+
+        $screen->fireEvent(finishedEvent($finished->ids()['a'], 1));
+        $screen->fireEvent(failedEvent($failed->ids()['a'], 'kaboom'));
+
+        expect($screen->result)->toBe(['a' => 1])
+            ->and($screen->error)->toBe('kaboom');
+    });
 });

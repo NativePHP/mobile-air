@@ -5,7 +5,6 @@ use Native\Mobile\Edge\ElementRegistry;
 use Native\Mobile\Edge\Elements\BottomSheet;
 use Native\Mobile\Edge\Exceptions\InvalidHandlerException;
 use Native\Mobile\Edge\Exceptions\LockedPropertyException;
-use Native\Mobile\Edge\NativeRouter;
 use Native\Mobile\Testing\Native;
 use Tests\Fixtures\Edge\HandlerExpressionsScreen;
 use Tests\Fixtures\Edge\SavingChild;
@@ -86,17 +85,10 @@ it('throws for a handler that cannot run while debugging', function (string $bro
 ]);
 
 it('logs a handler that cannot run and changes nothing without debug', function (string $broken) {
-    $log = storage_path('logs/edge-nav.log');
-    @unlink($log);
-    (fn () => static::$debugLogging = true)->bindTo(null, NativeRouter::class)();
-
     $screen = Native::test(HandlerExpressionsScreen::class)->set('broken', $broken);
     config(['app.debug' => false]);
 
-    $screen->tap('broken')->assertSet('open', false)->assertSet('label', 'text');
+    $log = debugLogOf(fn () => $screen->tap('broken')->assertSet('open', false)->assertSet('label', 'text'));
 
-    expect(file_get_contents($log))->toContain('HandlerExpressionsScreen');
-
-    (fn () => static::$debugLogging = null)->bindTo(null, NativeRouter::class)();
-    @unlink($log);
+    expect(implode("\n", $log))->toContain('HandlerExpressionsScreen');
 })->with(['property', 'toggle', 'method', 'expression']);
