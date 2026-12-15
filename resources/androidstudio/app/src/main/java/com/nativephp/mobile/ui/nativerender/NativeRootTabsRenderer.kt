@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgeDefaults
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarState
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -65,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -572,6 +575,7 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                         val label = tab.props.getString("label", "")
                         val icon = tab.props.getString("icon", "circle")
                         val badge = tab.props.getString("badge", "")
+                        val badgeColor = parseBadgeColor(tab.props.getString("badge_color", ""))
                         val news = tab.props.getBool("news")
                         // PHP `ref` (`Tab::ref()` / `ref="…"`) → testTag on the
                         // item, published as its resource-id by the
@@ -584,7 +588,11 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                             icon = {
                                 if (badge.isNotEmpty() || news) {
                                     BadgedBox(badge = {
-                                        Badge {
+                                        Badge(
+                                            containerColor = badgeColor ?: BadgeDefaults.containerColor,
+                                            contentColor = badgeColor?.let { if (it.luminance() > 0.5f) Color.Black else Color.White }
+                                                ?: contentColorFor(BadgeDefaults.containerColor),
+                                        ) {
                                             if (badge.isNotEmpty()) Text(badge, fontFamily = chromeFontFamily)
                                         }
                                     }) {

@@ -186,6 +186,7 @@ class Tab
         return $this;
     }
 
+    /** `$color` (hex or a color name) tints the badge on Android; SwiftUI's tab badge takes no color on iOS. */
     public function badge(string $badge, ?string $color = null): self
     {
         $this->badge = $badge;

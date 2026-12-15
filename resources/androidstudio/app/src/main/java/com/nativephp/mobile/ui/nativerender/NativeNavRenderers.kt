@@ -194,7 +194,8 @@ private fun RenderSideNavItemContent(
 
                 if (badge.isNotEmpty()) {
                     Badge(
-                        containerColor = parseBadgeColor(badgeColor),
+                        containerColor = parseBadgeColor(badgeColor)
+                            ?: androidx.compose.ui.graphics.Color(0xFF6366F1),
                         contentColor = androidx.compose.ui.graphics.Color.White
                     ) {
                         Text(text = badge, style = MaterialTheme.typography.labelLarge)
@@ -293,7 +294,8 @@ private fun parseHexColor(hex: String): androidx.compose.ui.graphics.Color? {
     }
 }
 
-private fun parseBadgeColor(colorString: String): androidx.compose.ui.graphics.Color {
+/** `badge_color` of a side-nav or bottom-nav item; null when blank or unreadable. */
+internal fun parseBadgeColor(colorString: String): androidx.compose.ui.graphics.Color? {
     return when (colorString.lowercase()) {
         "lime" -> androidx.compose.ui.graphics.Color(0xFF84CC16)
         "green" -> androidx.compose.ui.graphics.Color(0xFF22C55E)
@@ -303,7 +305,7 @@ private fun parseBadgeColor(colorString: String): androidx.compose.ui.graphics.C
         "purple" -> androidx.compose.ui.graphics.Color(0xFFA855F7)
         "pink" -> androidx.compose.ui.graphics.Color(0xFFEC4899)
         "orange" -> androidx.compose.ui.graphics.Color(0xFFF97316)
-        else -> androidx.compose.ui.graphics.Color(0xFF6366F1)
+        else -> ColorParser.parse(colorString, 0).takeIf { it != 0 }?.let(::argbToComposeColor)
     }
 }
 
