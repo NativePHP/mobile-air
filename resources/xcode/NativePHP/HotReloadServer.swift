@@ -29,7 +29,24 @@ class HotReloadCoordinator {
     /// Only touched on the main queue.
     private var retriggerGeneration = 0
 
+    /// Set by `applyPendingUpdateAndReload()`: the next reboot installs the
+    /// pending OTA payload between shutting PHP down and booting it again.
+    /// Only touched on the main queue.
+    private var installPendingUpdate = false
+
     private init() {}
+
+    #if NATIVEPHP_OTA
+    /// Apply Documents/updates/pending.zip now and restart PHP in place, the
+    /// same reboot a hot reload does: the process, the native chrome and the
+    /// current screen stay, PHP comes back running the new payload.
+    func applyPendingUpdateAndReload() {
+        DispatchQueue.main.async {
+            self.installPendingUpdate = true
+            self.reload()
+        }
+    }
+    #endif
 
     /// Register for reload notifications. Called once at app launch —
     /// unconditionally, not only in DEBUG, because `AppUpdateManager`
@@ -105,6 +122,10 @@ class HotReloadCoordinator {
         reloadInProgress = true
         reloadPending = false
 
+        let installUpdate = installPendingUpdate
+        installPendingUpdate = false
+        let reloadStarted = Date()
+
         let isNativeUI = NativeUIBridge.shared.isActive
         // Capture current route for native UI re-execution
         let currentPath = SharedWebView.shared.webView?.url?.path ?? NativePHPApp.getStartURL()
@@ -170,14 +191,34 @@ class HotReloadCoordinator {
                 // contexts reference Zend module state that php_embed_shutdown
                 // frees. stop() serializes shutdown after any in-flight task.
                 AsyncTaskExecutor.shared.stop()
-                _ = PersistentPHPRuntime.shared.reboot()
+                if installUpdate {
+                    // installUpdate() runs artisan migrate through php_embed,
+                    // which must not overlap the persistent runtime.
+                    PersistentPHPRuntime.shared.shutdown()
+                    #if NATIVEPHP_OTA
+                    let installed = AppUpdateManager.shared.applyPendingUpdateNow()
+                    NativeLog.perf("[OTA] in-place install \(installed ? "succeeded" : "FAILED") after \(Int(Date().timeIntervalSince(reloadStarted) * 1000))ms")
+                    #endif
+                    _ = PersistentPHPRuntime.shared.boot()
+                } else {
+                    _ = PersistentPHPRuntime.shared.reboot()
+                }
                 // Clear compiled Blade views so templates are recompiled from
                 // the updated source files copied by the watcher.
                 _ = PersistentPHPRuntime.shared.artisan(command: "view:clear")
                 PHPQueueWorker.shared.start()
                 AsyncTaskExecutor.shared.start()
             } else {
+                #if NATIVEPHP_OTA
+                if installUpdate {
+                    AppUpdateManager.shared.applyPendingUpdateNow()
+                }
+                #endif
                 _ = NativePHPApp.shared?.artisan(additionalArgs: ["view:clear"])
+            }
+
+            if installUpdate {
+                NativeLog.perf("[OTA] PHP back up on the new payload after \(Int(Date().timeIntervalSince(reloadStarted) * 1000))ms; re-rendering")
             }
 
             if isNativeUI {
