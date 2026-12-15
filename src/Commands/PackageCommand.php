@@ -12,6 +12,7 @@ use Native\Mobile\Concerns\PublishesToPlayStore;
 use Native\Mobile\Concerns\RunsAndroid;
 use Native\Mobile\Concerns\ValidatesAppConfig;
 use Native\Mobile\Plugins\PluginRegistry;
+use Native\Mobile\Support\Ios\ExtensionProvisioningProfiles;
 
 use function Laravel\Prompts\intro;
 use function Laravel\Prompts\outro;
@@ -53,6 +54,7 @@ class PackageCommand extends Command
         {--certificate-path= : Path to iOS distribution certificate (.p12/.cer)}
         {--certificate-password= : iOS certificate password}
         {--provisioning-profile-path= : Path to provisioning profile (.mobileprovision)}
+        {--extension-profiles-path= : Directory of provisioning profiles for app extension targets (.mobileprovision)}
         {--team-id= : Apple Developer Team ID}
         {--skip-prepare : Skip prepareAndroidBuild() to preserve existing project files}
         {--no-tty : Disable TTY mode for non-interactive environments}';
@@ -402,6 +404,7 @@ class PackageCommand extends Command
             'certificatePath' => $certificatePath ? realpath($certificatePath) : null,
             'certificatePassword' => $certificatePassword,
             'provisioningProfilePath' => $provisioningProfilePath ? realpath($provisioningProfilePath) : null,
+            'extensionProvisioningProfilesPath' => $this->option('extension-profiles-path') ?: env(ExtensionProvisioningProfiles::PATH_ENV),
             'teamId' => $teamId,
         ];
     }

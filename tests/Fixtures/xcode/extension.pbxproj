@@ -1,0 +1,163 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXContainerItemProxy section */
+		E1000000000000000000PRXY /* PBXContainerItemProxy */ = {
+			containerPortal = A10000000000000000000001 /* Project object */;
+			isa = PBXContainerItemProxy;
+			proxyType = 1;
+			remoteGlobalIDString = E1000000000000000000TRGT;
+			remoteInfo = NativePHPLiveActivities;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXNativeTarget section */
+		A10000000000000000000010 /* NativePHP */ = {
+			buildConfigurationList = A10000000000000000000020 /* Build configuration list for PBXNativeTarget "NativePHP" */;
+			buildPhases = (
+			);
+			dependencies = (
+				E1000000000000000000DEPN,
+			);
+			isa = PBXNativeTarget;
+			name = NativePHP;
+			productName = NativePHP;
+			productType = "com.apple.product-type.application";
+		};
+		A10000000000000000000011 /* NativePHP-simulator */ = {
+			buildConfigurationList = A10000000000000000000021;
+			buildPhases = (
+			);
+			dependencies = (
+			);
+			isa = PBXNativeTarget;
+			name = "NativePHP-simulator";
+			productName = "NativePHP-simulator";
+			productType = "com.apple.product-type.application";
+		};
+		E1000000000000000000TRGT /* NativePHPLiveActivities */ = {
+			buildConfigurationList = E1000000000000000000CFGL;
+			buildPhases = (
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			isa = PBXNativeTarget;
+			name = NativePHPLiveActivities;
+			productName = NativePHPLiveActivities;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A10000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			targets = (
+				A10000000000000000000010 /* NativePHP */,
+				A10000000000000000000011 /* NativePHP-simulator */,
+				E1000000000000000000TRGT /* NativePHPLiveActivities */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		A10000000000000000000099 /* Run Script */ = {isa = PBXShellScriptBuildPhase; shellPath = /bin/sh; shellScript = "echo \"hi\" // not a comment"; };
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		E1000000000000000000DEPN /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = E1000000000000000000TRGT /* NativePHPLiveActivities */;
+			targetProxy = E1000000000000000000PRXY /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		A10000000000000000000030 /* Debug */ = {
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NativePHP/NativePHP.entitlements;
+				PROVISIONING_PROFILE_SPECIFIER = "11111111-2222-3333-4444-555555555555";
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.sunny;
+			};
+			isa = XCBuildConfiguration;
+			name = Debug;
+		};
+		A10000000000000000000031 /* Release */ = {
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = NativePHP/NativePHP.entitlements;
+				PROVISIONING_PROFILE_SPECIFIER = "11111111-2222-3333-4444-555555555555";
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.sunny;
+			};
+			isa = XCBuildConfiguration;
+			name = Release;
+		};
+		A10000000000000000000032 /* Debug */ = {
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.sunny;
+				SDKROOT = iphonesimulator;
+			};
+			isa = XCBuildConfiguration;
+			name = Debug;
+		};
+		E1000000000000000000CFGD /* Debug */ = {
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.sunny.liveactivities;
+				SKIP_INSTALL = YES;
+			};
+			isa = XCBuildConfiguration;
+			name = Debug;
+		};
+		E1000000000000000000CFGR /* Release */ = {
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.sunny.liveactivities;
+				SKIP_INSTALL = YES;
+			};
+			isa = XCBuildConfiguration;
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A10000000000000000000020 /* Build configuration list for PBXNativeTarget "NativePHP" */ = {
+			buildConfigurations = (
+				A10000000000000000000030 /* Debug */,
+				A10000000000000000000031 /* Release */,
+			);
+			defaultConfigurationName = Release;
+			isa = XCConfigurationList;
+		};
+		A10000000000000000000021 = {
+			buildConfigurations = (
+				A10000000000000000000032,
+			);
+			isa = XCConfigurationList;
+		};
+		E1000000000000000000CFGL = {
+			buildConfigurations = (
+				E1000000000000000000CFGD,
+				E1000000000000000000CFGR,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+			isa = XCConfigurationList;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A10000000000000000000001 /* Project object */;
+}
