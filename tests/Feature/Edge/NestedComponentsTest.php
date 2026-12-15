@@ -4,7 +4,6 @@ use Illuminate\Support\Facades\Event;
 use Native\Mobile\Edge\ComponentRegistry;
 use Native\Mobile\Edge\ElementRegistry;
 use Native\Mobile\Edge\Elements\TextInput;
-use Native\Mobile\Edge\Exceptions\ComponentSlotNotSupportedException;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Events\System\AppearanceChanged;
 use Native\Mobile\Testing\Native;
@@ -12,6 +11,7 @@ use Tests\Fixtures\Edge\BadgeChild;
 use Tests\Fixtures\Edge\NestedHostScreen;
 use Tests\Fixtures\Edge\ProgrammaticChild;
 use Tests\Fixtures\Edge\ProgrammaticHostScreen;
+use Tests\Fixtures\Edge\SlotFrameChild;
 use Tests\Fixtures\Edge\SlotHostScreen;
 use Tests\Fixtures\Edge\UnkeyedHostScreen;
 use Tests\Fixtures\Edge\UnknownTagScreen;
@@ -29,6 +29,7 @@ beforeEach(function () {
         'user-card-child' => UserCardChild::class,
         'badge-child' => BadgeChild::class,
         'programmatic-child' => ProgrammaticChild::class,
+        'slot-frame-child' => SlotFrameChild::class,
     ]);
 
     UserCardChild::$events = [];
@@ -66,9 +67,15 @@ it('does not treat unregistered tags as components', function () {
     Native::test(UnknownTagScreen::class);
 })->throws(RuntimeException::class, 'Unknown native element type: totally_unregistered_thing');
 
-it('throws a clear exception for slot content inside a component tag', function () {
-    Native::test(SlotHostScreen::class);
-})->throws(ComponentSlotNotSupportedException::class, 'do not support slot content');
+it('places slot content where the child component view echoes it', function () {
+    $tree = Native::test(SlotHostScreen::class)->tree();
+    $child = $tree['children'][0];
+
+    expect($tree['children'])->toHaveCount(1);
+    expect(array_column($child['children'], 'type'))->toBe(['text', 'spacer', 'text']);
+    expect($child['children'][0]['props']['text'])->toBe('Above the slot');
+    expect($child['children'][2]['props']['text'])->toBe('Below the slot');
+});
 
 // ── State & reactivity ──────────────────────────────
 

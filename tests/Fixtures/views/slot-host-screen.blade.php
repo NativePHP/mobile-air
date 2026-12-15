@@ -1,5 +1,5 @@
 <native:column>
-    <native:user-card-child name="x">
+    <native:slot-frame-child>
         <native:spacer />
-    </native:user-card-child>
+    </native:slot-frame-child>
 </native:column>
