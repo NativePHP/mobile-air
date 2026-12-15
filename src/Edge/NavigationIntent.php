@@ -14,6 +14,8 @@ class NavigationIntent
 
     const RESTART = 'restart';
 
+    const SHUTDOWN = 'shutdown';
+
     public function __construct(
         public readonly string $type,
         public readonly ?string $uri = null,

@@ -3771,11 +3771,13 @@ abstract class NativeComponent
                 continue;
             }
 
-            // App teardown: exit the loop (no hot-restart state, no
-            // navigation intent) so the persistent runtime can shut down
-            // or park.
+            // App teardown: end the whole session (no hot-restart state) so
+            // the persistent runtime can shut down or park. Without an intent
+            // the router would treat this as a back and resume the screen
+            // below, keeping the session and the destroyed Activity alive.
             if (($event['type'] ?? -1) === self::EVENT_SHUTDOWN) {
                 NativeRouter::debugLog('SHUTDOWN event received — exiting runloop in '.static::class);
+                $this->nativeNavigationIntent = new NavigationIntent(NavigationIntent::SHUTDOWN);
                 $this->stop();
 
                 continue;
