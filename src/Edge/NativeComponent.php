@@ -1020,7 +1020,7 @@ abstract class NativeComponent
      *   - Bar config serialized as flat element props
      *   - Tabs (when present) emitted as `bottom_nav_item` children
      *   - NavBar actions (when present) emitted as `top_bar_action` children
-     *   - Screen content appended as the final child
+     *   - Screen content appended last, at the fixed position `content`
      */
     protected function wrapWithNativeChrome(
         Element $content,
@@ -1184,8 +1184,8 @@ abstract class NativeComponent
             if ($bottomBar !== null) {
                 $root->addChild($bottomBar);
             }
-            // Active screen content as the final child.
-            $root->addChild($content);
+            // A named position keeps the content's id when the chrome before it changes.
+            $root->addChild($content->placeAt('content'));
 
             return $root;
         }
@@ -1222,7 +1222,7 @@ abstract class NativeComponent
             if ($bottomBar !== null) {
                 $root->addChild($bottomBar);
             }
-            $root->addChild($content);
+            $root->addChild($content->placeAt('content'));
 
             return $root;
         }
