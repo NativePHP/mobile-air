@@ -488,6 +488,7 @@ class NativeElementBridge private constructor() {
         }
 
         /** Reset state for new hot-reload cycle */
+        @JvmStatic
         fun startWatching() {
             NativeLog.d(TAG) { "startWatching() — resetting state, starting shadow thread" }
 
