@@ -850,7 +850,7 @@ it('parses dark: opacity', function () {
 });
 
 it('ignores unknown dark: classes', function () {
-    $result = TailwindParser::parse('dark:hover:bg-blue-500');
+    $result = TailwindParser::parse('dark:focus:bg-blue-500');
     expect($result)->toBe([]);
 });
 
@@ -913,7 +913,7 @@ it('composes platform variants in reverse order with dark', function () {
 // ── Edge Cases ──────────────────────────────────────
 
 it('ignores unknown classes silently', function () {
-    $result = TailwindParser::parse('hover:bg-blue-500 unknown-class columns-3 animate-spin');
+    $result = TailwindParser::parse('focus:bg-blue-500 unknown-class columns-3 animate-spin');
     expect($result)->toBe([]);
 });
 
@@ -931,7 +931,7 @@ it('handles extra whitespace between classes', function () {
 });
 
 it('mixes known and unknown classes', function () {
-    $result = TailwindParser::parse('p-4 hover:text-red-500 bg-blue-500 transition-all');
+    $result = TailwindParser::parse('p-4 focus:text-red-500 bg-blue-500 transition-all');
 
     expect($result)->toBe([
         'padding' => 16,
