@@ -287,7 +287,13 @@ struct NativeRootTabsRenderer: View {
         let barItems: [TabBarItemIdentifierProbe.Item] = (
             regularTabEntries.map(\.tab)
                 + (shouldShowSearchTab ? searchTabIdx.map { [tabs[$0]] } ?? [] : [])
-        ).map { .init(title: $0.props.getString("label", default: ""), ref: tabRef($0)) }
+        ).map {
+            .init(
+                title: $0.props.getString("label", default: ""),
+                ref: tabRef($0),
+                badgeArgb: $0.props.getColor("badge_color", default: 0)
+            )
+        }
 
         return TabView(selection: $selection) {
             // Regular (non-search) tabs via ForEach. Keyed off the
@@ -393,6 +399,9 @@ struct NativeRootTabsRenderer: View {
         ))
         .preferredColorScheme(isDark ? .dark : nil)
         .modifier(TabBarLabelVisibilityModifier(mode: labelVisibility, fontName: chromeFontName))
+        .modifier(TabBarMinimizeModifier(
+            onScrollDown: node.props.getBool("minimize_on_scroll")
+        ))
         .modifier(TabBarAccessoryModifier(accessory: customPresenter == nil ? accessory : nil))
         .modifier(SearchTabActivationModifier())
         .modifier(CustomTabPresentationModifier(
@@ -1287,6 +1296,27 @@ private struct TabBarLabelVisibilityModifier: ViewModifier {
     }
 }
 
+/// `TabBar::minimizeOnScroll()` / `minimize-on-scroll`: on iOS 26+ the
+/// Liquid Glass bar shrinks to its selected tab while the content scrolls
+/// down. Unset leaves the system default. Older iOS has no such bar, so
+/// the prop is ignored there. The `#if` keeps the symbol out of pre-Xcode-26
+/// builds, as for the other iOS 26 modifiers in this file.
+private struct TabBarMinimizeModifier: ViewModifier {
+    let onScrollDown: Bool
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), onScrollDown {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 /// The `#if` keeps `.tabViewBottomAccessory` out of the compilation entirely
 /// on pre-Xcode-26 toolchains, whose SDK has no such symbol — see
 /// `LiquidGlassAvailability.swift`. This is the call site that broke the
@@ -1382,13 +1412,21 @@ private struct CustomTabPresentationModifier: ViewModifier {
 ///   inside it, else by position. If a later iOS builds the buttons some
 ///   other way, this part finds nothing and only that first query misses.
 ///
+/// It also sets each tab's `badge_color` (`Tab::badge($text, $color)` /
+/// `badge-color="…"`) as its `UITabBarItem.badgeColor`. SwiftUI's `.badge`
+/// takes no colour, and a `UITabBarAppearance` would push the iOS 26 glass
+/// bar onto the legacy opaque path (see `TabBarLabelVisibilityModifier`).
+///
 /// It lives in the tab content because only that is inside the controller's
 /// hierarchy. The selected tab is always loaded and it names every item, so
-/// unvisited tabs are named too. It does nothing when no tab has a ref.
+/// unvisited tabs are named too. It does nothing when no tab has a ref or a
+/// badge colour.
 private struct TabBarItemIdentifierProbe: UIViewRepresentable {
     struct Item: Equatable {
         let title: String
         let ref: String
+        /// ARGB from `badge_color`; 0 keeps the system red.
+        var badgeArgb: Int = 0
     }
 
     let items: [Item]
@@ -1411,6 +1449,9 @@ private struct TabBarItemIdentifierProbe: UIViewRepresentable {
 
     final class ProbeView: UIView {
         var items: [Item] = []
+        /// Set once a badge colour has been applied, so dropping the last
+        /// one puts the bar back to the system red.
+        private var coloredBadges = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -1418,17 +1459,29 @@ private struct TabBarItemIdentifierProbe: UIViewRepresentable {
         }
 
         func apply() {
-            guard window != nil, items.contains(where: { !$0.ref.isEmpty }) else { return }
+            let hasRefs = items.contains(where: { !$0.ref.isEmpty })
+            let colorsBadges = coloredBadges || items.contains(where: { $0.badgeArgb != 0 })
+            guard window != nil, hasRefs || colorsBadges else { return }
             // Defer a turn so the controller has its tabs on first attach.
             DispatchQueue.main.async { [weak self] in
                 guard let self, let controller = self.tabBarController() else { return }
-                for (index, tab) in controller.tabs.enumerated() where index < self.items.count {
-                    tab.accessibilityIdentifier = self.identifier(at: index)
+                let barItems = controller.tabBar.items ?? []
+                if hasRefs {
+                    for (index, tab) in controller.tabs.enumerated() where index < self.items.count {
+                        tab.accessibilityIdentifier = self.identifier(at: index)
+                    }
+                    for (index, item) in barItems.enumerated() where index < self.items.count {
+                        item.accessibilityIdentifier = self.identifier(at: index)
+                    }
+                    self.nameTabButtons(in: controller.tabBar)
                 }
-                for (index, item) in (controller.tabBar.items ?? []).enumerated() where index < self.items.count {
-                    item.accessibilityIdentifier = self.identifier(at: index)
+                if colorsBadges {
+                    for (index, item) in barItems.enumerated() where index < self.items.count {
+                        let argb = self.items[index].badgeArgb
+                        item.badgeColor = argb != 0 ? UIColor(argb: argb) : nil
+                    }
+                    self.coloredBadges = self.items.contains(where: { $0.badgeArgb != 0 })
                 }
-                self.nameTabButtons(in: controller.tabBar)
             }
         }
 
