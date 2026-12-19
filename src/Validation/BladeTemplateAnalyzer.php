@@ -225,21 +225,21 @@ class BladeTemplateAnalyzer
         // recognized here or their handlers go unvalidated.
         // Longer spellings precede their prefix (`pressDown`/`pressUp` before
         // `press`, `tapDown`/`tapUp` before `tap`) so they win the longer match.
-        $pattern = '/[_@](pressDown|pressUp|press|longPress|doubleTap|change|submit|tapDown|tapUp|tap|longTap)\s*=\s*["\']([^"\']+)["\']/';
+        // The value ends at its own quote: `navigate('/x')` holds the other kind.
+        $pattern = '/[_@](pressDown|pressUp|press|longPress|doubleTap|change|submit|tapDown|tapUp|tap|longTap)\s*=\s*(["\'])(.+?)\2/s';
 
         if (preg_match_all($pattern, $stripped, $matches, PREG_OFFSET_CAPTURE)) {
             foreach ($matches[0] as $i => $match) {
                 $type = $matches[1][$i][0];
-                $method = $matches[2][$i][0];
                 $line = $this->lineNumber($stripped, $match[1]);
 
-                // Skip dynamic values (containing $ or {{ }})
+                // The method is what precedes the arguments, as CallbackRegistry::parse() reads it.
+                $method = trim(explode('(', $matches[3][$i][0], 2)[0]);
+
+                // Skip dynamic methods: `{{ $method }}`, `$open = !$open`.
                 if (str_contains($method, '$') || str_contains($method, '{{')) {
                     continue;
                 }
-
-                // `delete(1)` calls delete() with a literal argument.
-                $method = trim(preg_replace('/\(.*\)$/s', '', $method));
 
                 $callbacks[] = [
                     'method' => $method,
