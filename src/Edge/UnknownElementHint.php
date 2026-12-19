@@ -15,18 +15,19 @@ class UnknownElementHint
     /**
      * Element types shipped by first-party plugins, so the hint works even
      * when the plugin is not installed at all. Types core registers itself
-     * are left out. Taken from nativephp/mobile-ui 0.6.0's nativephp.json.
+     * are left out. Taken from nativephp/mobile-ui's nativephp.json (main,
+     * f84176f).
      */
     public const FIRST_PARTY = [
         'nativephp/mobile-ui' => [
             'accordion', 'accordion_content', 'accordion_header', 'activity_indicator',
             'background_layer', 'badge', 'bare_text_input', 'bottom_sheet', 'button',
-            'button_group', 'carousel', 'checkbox', 'chip', 'date_picker',
-            'filled_text_input', 'floating_overlay', 'horizontal_divider', 'lazy_grid',
-            'list', 'list_item', 'list_section', 'modal', 'native_drawer',
-            'outlined_text_input', 'pager', 'progress_bar', 'radio', 'radio_group',
-            'select', 'sheet_pane', 'slider', 'tab', 'tab_row', 'toggle',
-            'virtual_list', 'webview',
+            'button_group', 'carousel', 'checkbox', 'chip', 'date_picker', 'emoji_picker',
+            'filled_text_input', 'floating_overlay', 'lazy_grid', 'lazy_stack', 'list',
+            'list_item', 'list_placeholder', 'list_section', 'modal', 'native_drawer',
+            'outlined_text_input', 'pager', 'pager_header', 'pager_overlay', 'popover',
+            'progress_bar', 'radio', 'radio_group', 'select', 'sheet_pane', 'slider',
+            'sticky_header', 'tab', 'tab_row', 'toggle', 'virtual_list', 'webview',
         ],
     ];
 
@@ -34,6 +35,7 @@ class UnknownElementHint
     public const RENAMED = [
         'text_input' => 'There is no text-input element any more. nativephp/mobile-ui provides '
             .'<outlined-text-input>, <filled-text-input> and <bare-text-input>.',
+        'horizontal_divider' => 'There is no horizontal-divider element any more. Use <native:divider>.',
     ];
 
     /** @var array<string, string>|null type => package, for installed but unregistered plugins */

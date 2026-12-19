@@ -244,6 +244,10 @@ abstract class Element
         NativeElementCollector::applyLayout($this, $attrs);
         NativeElementCollector::applyStyle($this, $attrs);
         NativeElementCollector::applyElementProps($this, $attrs);
+        // Gradients, transform/press animation, per-corner radius and
+        // per-side borders ride the prop bag; without this,
+        // `->class('rounded-t-xl border-dashed bg-gradient-to-b …')` lost them.
+        NativeElementCollector::applySharedProps($this, $attrs);
         // Dark companions — `dark:` variants and theme-token dark hexes
         // parse into a `dark` sub-array that the collector splits into
         // `dark_*` props for blade elements. Without the same split here,
