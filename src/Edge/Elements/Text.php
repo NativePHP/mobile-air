@@ -141,9 +141,10 @@ class Text extends Element
         return $this;
     }
 
+    /** Bold weight (6), the same as the `font-bold` class. */
     public function bold(): static
     {
-        $this->textProps['font_weight'] = 7;
+        $this->textProps['font_weight'] = 6;
 
         return $this;
     }

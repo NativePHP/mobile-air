@@ -567,7 +567,18 @@ class NativeElementCollector
         $classAttrs = TailwindParser::parse($attrs['class']);
         unset($attrs['class']);
 
-        return $attrs === [] ? $classAttrs : array_merge($classAttrs, $attrs);
+        if ($attrs === []) {
+            return $classAttrs;
+        }
+
+        // A `:dark` array merges per key onto the class's dark companions
+        // (e.g. `dark.bg` from `bg-theme-*`): its own keys win, the rest
+        // survive instead of being replaced wholesale.
+        if (is_array($classAttrs['dark'] ?? null) && is_array($attrs['dark'] ?? null)) {
+            $attrs['dark'] = array_merge($classAttrs['dark'], $attrs['dark']);
+        }
+
+        return array_merge($classAttrs, $attrs);
     }
 
     public static function openStreaming(string $type, array $attrs): void

@@ -719,7 +719,7 @@ abstract class NativeComponent
         } elseif (! $hasCustomBottomNav && $layout !== null) {
             $tabBar = $layout->tabBar($this);
             if ($tabBar !== null) {
-                $tabOptions = $this->tabBarOptions();
+                $tabOptions = $this->tabBarOptionsWithPendingState();
                 // Per-screen opt-out ($hidesTabBar shortcut + tabBarOptions()
                 // builder), mirroring the NavBar handling above. On the
                 // custom-Column path hiding is identical to the layout
@@ -733,6 +733,9 @@ abstract class NativeComponent
                 }
             }
             if ($tabBar !== null) {
+                if (! empty($this->nativePendingTabBarState)) {
+                    $tabBar->mergeState($this->nativePendingTabBarState);
+                }
                 $currentUri = $this->nativeRouter?->currentUri();
                 if ($currentUri !== null || $tabOptions?->highlight !== null) {
                     $tabBar->highlight($currentUri, $tabOptions?->highlight);
@@ -1057,7 +1060,7 @@ abstract class NativeComponent
             $attrs['stackUris'] = array_column($this->nativeRouter?->getStackEntries() ?? [], 'uri');
 
             if (func_num_args() < 5) {
-                $tabOptions = $this->tabBarOptions();
+                $tabOptions = $this->tabBarOptionsWithPendingState();
             }
 
             // Per-screen tab-bar overrides ($hidesTabBar shortcut +
@@ -1524,7 +1527,42 @@ abstract class NativeComponent
      */
     public function shouldHideTabBar(): bool
     {
-        return $this->resolveHideTabBar($this->tabBarOptions());
+        return $this->resolveHideTabBar($this->tabBarOptionsWithPendingState());
+    }
+
+    /**
+     * The screen's tabBarOptions() with the per-screen keys of any
+     * `$this->setTabBar([...])` state (`hidden`, `highlight`,
+     * `activeColor`, `backgroundColor`, `font`) laid over it, so
+     * imperative state wins on both chrome paths — the same precedence
+     * setNavBar() state has over navigationOptions(). The bar-level keys
+     * reach the layout's TabBar through TabBar::mergeState().
+     */
+    private function tabBarOptionsWithPendingState(): ?TabBarOptions
+    {
+        $options = $this->tabBarOptions();
+        $state = array_filter(
+            array_intersect_key($this->nativePendingTabBarState, array_flip(['hidden', 'highlight', 'activeColor', 'backgroundColor', 'font'])),
+            fn ($value) => $value !== null,
+        );
+
+        if ($state === []) {
+            return $options;
+        }
+
+        // Copy, so a screen that hands back a cached instance isn't mutated.
+        $options = $options !== null ? clone $options : TabBarOptions::make();
+
+        if (isset($state['hidden'])) {
+            $options->hidden = (bool) $state['hidden'];
+        }
+        foreach (['highlight', 'activeColor', 'backgroundColor', 'font'] as $key) {
+            if (isset($state[$key])) {
+                $options->{$key} = (string) $state[$key];
+            }
+        }
+
+        return $options;
     }
 
     private function resolveHideTabBar(?TabBarOptions $options): bool
@@ -1546,7 +1584,14 @@ abstract class NativeComponent
     }
 
     /**
-     * Imperative override: mutate the tabbar.
+     * Imperative override: mutate the layout's tab bar at any time during
+     * the runloop. The next render reads the merged result. Keys mirror
+     * the TabBar builder (`activeColor`, `backgroundColor`, `textColor`,
+     * `font`, `labelVisibility`, `labelMaxLines`, `labelMinScale`, `dark`,
+     * `minimizeOnScroll`, `edgeBlur`, `hideOnPush`) plus the per-screen
+     * `hidden` and `highlight` (a tab id) from TabBarOptions. It wins over
+     * tabBarOptions(), and applies to the layout's bar only, not to an
+     * inline `<native:bottom-nav>`.
      */
     public function setTabBar(array $options): void
     {
