@@ -152,9 +152,15 @@ class PluginBoostCommand extends Command
     {
         $this->files->ensureDirectoryExists(dirname($guidelinesPath));
 
-        $name = $manifest['name'] ?? 'Plugin';
+        // Package metadata belongs in composer.json; older manifests may still carry it.
+        $composer = $this->files->exists($pluginPath.'/composer.json')
+            ? (json_decode($this->files->get($pluginPath.'/composer.json'), true) ?: [])
+            : [];
+
+        // The guidelines file is rendered as Blade, so text from the plugin is escaped.
+        $name = $this->escapeBlade($composer['name'] ?? $manifest['name'] ?? 'Plugin');
         $namespace = $manifest['namespace'] ?? 'Plugin';
-        $description = $manifest['description'] ?? 'A NativePHP Mobile plugin';
+        $description = $this->escapeBlade($composer['description'] ?? $manifest['description'] ?? 'A NativePHP Mobile plugin');
 
         // Extract bridge functions
         $bridgeFunctions = $manifest['bridge_functions'] ?? [];
@@ -236,20 +242,20 @@ class PluginBoostCommand extends Command
         $methodsDocs = '';
         foreach ($bridgeFunctions as $fn) {
             $fnName = $fn['name'] ?? '';
-            $fnDesc = $fn['description'] ?? '';
+            $fnDesc = $this->escapeBlade($fn['description'] ?? '');
 
             // Extract method name (e.g., "Plugin.Execute" -> "execute")
             $parts = explode('.', $fnName);
             $methodName = lcfirst(end($parts));
 
-            $methodsDocs .= "- `{$facadeClass}::{$methodName}()`: {$fnDesc}\n";
+            $methodsDocs .= "- `{$facadeClass}::{$methodName}()`".($fnDesc !== '' ? ": {$fnDesc}" : '')."\n";
         }
 
         // Build events documentation
         $eventsDocs = '';
         foreach ($events as $event) {
             $eventClass = class_basename($event);
-            $eventsDocs .= "- `{$eventClass}`: Listen with `#[OnNative({$eventClass}::class)]`\n";
+            $eventsDocs .= "- `{$eventClass}`: Listen with `#[On({$eventClass}::class)]`\n";
         }
 
         $content = <<<BLADE
@@ -261,9 +267,12 @@ class PluginBoostCommand extends Command
 
 ```bash
 composer require {$name}
+php artisan native:plugin:register {$name}
 ```
 
-### PHP Usage (Livewire/Blade)
+Rebuild the app with `php artisan native:run` afterwards.
+
+### PHP Usage
 
 Use the `{$facadeClass}` facade:
 
@@ -279,7 +288,7 @@ BLADE;
             $parts = explode('.', $fnName);
             $methodName = lcfirst(end($parts));
 
-            $content .= "// {$fn['description']}\n";
+            $content .= ($fn['description'] ?? '') !== '' ? "// {$fn['description']}\n" : '';
             $content .= "\$result = {$facadeClass}::{$methodName}();\n";
         }
 
@@ -298,18 +307,23 @@ BLADE;
 ### Events
 
 {$eventsDocs}
-
 @verbatim
 <code-snippet name="Listening for {$namespace} Events" lang="php">
-use Native\Mobile\Attributes\OnNative;
+use Native\Mobile\Attributes\On;
 
 BLADE;
 
             foreach ($events as $event) {
+                $content .= 'use '.ltrim($event, '\\').";\n";
+            }
+
+            $content .= "\n// Parameters bind by name to the event's public properties.\n";
+
+            foreach ($events as $event) {
                 $eventClass = class_basename($event);
                 $handlerName = 'handle'.$eventClass;
-                $content .= "#[OnNative({$eventClass}::class)]\n";
-                $content .= "public function {$handlerName}(\$data)\n";
+                $content .= "#[On({$eventClass}::class)]\n";
+                $content .= "public function {$handlerName}(): void\n";
                 $content .= "{\n";
                 $content .= "    // Handle the event\n";
                 $content .= "}\n";
@@ -337,7 +351,7 @@ BLADE;
             $parts = explode('.', $fnName);
             $methodName = lcfirst(end($parts));
 
-            $content .= "// {$fn['description']}\n";
+            $content .= ($fn['description'] ?? '') !== '' ? "// {$fn['description']}\n" : '';
             $content .= "const result = await {$this->toCamelCase($namespace)}.{$methodName}();\n";
         }
 
@@ -359,6 +373,17 @@ data that does not need PHP objects.
 BLADE;
 
         return $content;
+    }
+
+    /**
+     * Keep plugin-supplied text literal when the guidelines are rendered as Blade:
+     * a directive such as "@foreach" or an echo such as "{{ }}" would otherwise run.
+     */
+    protected function escapeBlade(string $text): string
+    {
+        $text = preg_replace('/(?<!\w)@(?=\w)/', '@@', $text);
+
+        return str_replace(['{{', '{!!'], ['@{{', '@{!!'], $text);
     }
 
     protected function toCamelCase(string $value): string

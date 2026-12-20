@@ -8,10 +8,10 @@ description: "Converts legacy NativePHP web-view screens (Livewire, Inertia, Bla
 NativePHP Mobile v4 renders fully native UI (SwiftUI/Compose) from PHP. Web-view screens are legacy. This skill
 converts them — incrementally, one screen at a time — into `NativeComponent` classes rendering EDGE elements.
 
-Always activate the `nativephp-mobile` skill alongside this one, and fetch the relevant v4 docs
-(`https://nativephp.com/docs/mobile/4/**`) before converting each screen — especially
-`the-basics/routing`, `the-basics/layouts`, `digging-deeper/data-binding`, and the doc page for every EDGE
-element you use.
+Always activate the `nativephp-mobile` and `nativephp-mobile-ui` skills alongside this one, and read the v4 docs
+before converting each screen, especially `the-basics/routing`, `the-basics/layouts`, `digging-deeper/data-binding`
+and the page for every EDGE element you use (`get_page` / `get_edge_component` with the docs MCP tools, or add `.md`
+to `https://nativephp.com/docs/mobile/4/<path>`).
 
 ## Strategy: Incremental, Screen by Screen
 
@@ -54,16 +54,39 @@ The web view remains available during migration, so you never need a big-bang re
 |---|---|
 | `class Foo extends Component` | `class Foo extends NativeComponent` |
 | `Route::get()` + view / `Route::livewire()` | `Route::native('/path', Foo::class)` |
-| `wire:model` / `.blur` / `.debounce.300ms` | `native:model` / `.blur` / `.debounce.300ms` |
-| `wire:click="save"` | `@tap="save"` (or its alias `@press="save"`) |
-| `wire:submit` | `@submit` on the input / `@tap` on the button |
+| `wire:model` (deferred) | `native:model.blur`; plain `native:model` is live, syncing every change |
+| `wire:model.live` / `.blur` / `.debounce.300ms` | `native:model` / `.blur` / `.debounce.300ms` |
+| `wire:click="save"` | `@press="save"` (`@tap` is the same event) |
+| `wire:submit` | `@submit` on the input / `@press` on the button |
+| `$this->validate()`, `@error` | `use ValidatesInput` (`Native\Mobile\Edge\Concerns`): same `rules()`, `validate()`, `validateOnly()`; bound inputs show their own error |
+| `#[Url] public $tab` / `request()->query()` | `$this->query('tab')` |
+| `#[Locked]` (Livewire) | `#[Locked]` (`Native\Mobile\Attributes\Locked`) |
+| `wire:loading` | A `$loading` property set around the work, `loading` on the button, or `$this->async()` + a placeholder |
+| `wire:init` | `#[Lazy]` + `placeholder()`, or `$this->async()` from `mount()` |
+| `$this->dispatch('saved')` to a parent | `$this->emit('saved')` in a child component (or `dispatch()`, which also reaches the component itself) |
+| `WithFileUploads` | The camera plugin (`Camera::getPhoto()`, `Camera::pickImages()`) and `#[On(...)]` for the result |
+| Session flash messages | `Dialog::toast('Saved')` |
 | `wire:poll.5s` | `#[Poll(5000)]` on a method, or `native:poll="5s"` |
 | `#[Computed]` (Livewire) | `#[Computed]` (`Native\Mobile\Attributes\Computed`) |
-| `#[On]` (Livewire) / `#[OnNative]` | `#[On(Event::class)]` (`Native\Mobile\Attributes\On`) |
+| `#[On]` (Livewire) / `#[OnNative]` | `#[On(Event::class)]` (`Native\Mobile\Attributes\On`). `#[OnNative]` extends Livewire's attribute, so replace it before removing Livewire |
 | `mount()`, `updatedFoo()` | Same names — plus `onResume()`, `onBackPressed()`, `unmount()` |
-| `redirect()` / `<a href>` | `$this->navigate()`, `$this->replace()`, `$this->back()`, or `@navigate` |
+| `redirect()` / `<a href>` / `wire:navigate` | `$this->navigate()`, `$this->replace()`, `$this->back()`, or `@navigate` |
 | `@if` / `@foreach` / Blade logic | Unchanged — it's still Blade |
 | Alpine.js state/toggles | Component properties + `@tap`, or `SharedValue` for gesture-driven UI |
+
+## Inertia (Vue / React) → SuperNative
+
+| Inertia | SuperNative |
+|---|---|
+| `Inertia::render('Items/Show', ['item' => $item])` in a controller | A `NativeComponent` whose `mount()` (or `render()`) loads `$item` into a public property |
+| Page props | Public properties; anything derived goes in `#[Computed]` methods |
+| `useForm()` / `form.post()` | Public properties bound with `native:model.blur`, a handler method, `ValidatesInput` for errors |
+| `router.visit()` / `<Link>` | `$this->navigate()` / `@navigate` |
+| `router.reload()`, polling | `#[Poll]` or `native:poll`; pull-to-refresh with `<native:list on-refresh>` |
+| Component state (`ref`, `useState`) | Public properties changed by handlers |
+| Shared layout component | Chrome elements in the screen, or a `NativeLayout` |
+| Vue/React components reused across pages | Nested `NativeComponent` children |
+| Axios calls from the page | PHP in the handler (`Http::get()` inside `$this->async()` for slow calls) |
 
 ## HTML → EDGE Mapping
 
@@ -74,7 +97,7 @@ The web view remains available during migration, so you never need a big-bang re
 | Positioned/overlapping layers | `<native:stack>` or `class="absolute top-[N] left-[N]"` |
 | `<p>` / `<span>` / headings | `<native:text>` (nest for inline styled runs) |
 | `<img>` | `<native:image src alt>` |
-| `<button>` / `<a>` styled as button | `<native:button label @tap>` (theme-styled) or `<native:pressable>` (full control) |
+| `<button>` / `<a>` styled as button | `<native:button label @press>` (theme-styled) or `<native:pressable>` (full control) |
 | `<input type="text">` | `<native:outlined-text-input>` / `<native:filled-text-input>` / `<native:bare-text-input>` |
 | `<input type="checkbox">` | `<native:checkbox>` or `<native:toggle>` |
 | `<select>` | `<native:select :options>` |
@@ -90,7 +113,7 @@ The web view remains available during migration, so you never need a big-bang re
 | Drawer markup | `Drawer` builder in a `NativeLayout` (`HasLayoutDrawer`) |
 | Repeated card/row partials | A nested child component: `<native:user-card :user="$u" key="user-{{ $u->id }}" @saved="onSaved" />` — live props, own state, `emit()` events |
 | Loading spinners | `<native:activity-indicator>`, or `loading` prop on buttons, or `#[Lazy]` on the component |
-| Missing native capability (map, editor, SDK) | An existing marketplace plugin, or a custom plugin (`native:plugin:create`) — plugins can ship native EDGE components; `<native:web-view>` only as the very last resort |
+| Missing native capability (map, editor, SDK) | An existing marketplace plugin, or a custom plugin (`native:plugin:create`) — plugins can ship native EDGE components; `<native:webview>` only as the very last resort, and treat anything it loads as untrusted code |
 
 ## JavaScript Device Calls → PHP
 
@@ -103,13 +126,19 @@ on(Events.Camera.PhotoTaken, handler);
 
 ```php
 // After (NativeComponent)
+use Native\Mobile\Attributes\On;
+use Native\Mobile\Events\Camera\PhotoTaken;
+use Native\Mobile\Facades\Camera;
+
 Camera::getPhoto();
 
 #[On(PhotoTaken::class)]
 public function handlePhoto(string $path): void { /* ... */ }
 ```
 
-Listeners auto-teardown on unmount — no `off()` bookkeeping.
+The `Camera` facade and its events ship with core, but the native side comes from the camera plugin: install and
+register it first. `Camera::pickImages()` results arrive as `Native\Mobile\Events\Gallery\MediaSelected`, not
+`PhotoTaken`. Listeners are removed on unmount, so there's no `Off()` bookkeeping.
 
 ## Pitfalls
 
@@ -124,10 +153,8 @@ Listeners auto-teardown on unmount — no `off()` bookkeeping.
 - Don't convert URLs to web links — native navigation is a stack (`@navigate`, `$this->navigate()`), and
   `exitToWeb()` is the only bridge back to remaining web screens.
 - When a screen depends on a native capability that doesn't exist yet (a map SDK, a rich editor, hardware
-  access), check the plugin marketplace (`https://plugins.nativephp.com`) for an existing plugin, and if none
+  access), check the plugin marketplace (`https://nativephp.com/plugins`) for an existing plugin, and if none
   exists recommend building a custom plugin (`php artisan native:plugin:create`) — don't leave the screen in
   the web view because of one missing capability.
-- After installing any plugin, complete the full flow — `composer require` alone does nothing:
-  `php artisan vendor:publish --tag=nativephp-plugins-provider` (once), then
-  `php artisan native:plugin:register vendor/plugin-name`, verify with `php artisan native:plugin:list`, and
-  rebuild with `native:run`.
+- A plugin does nothing until it is registered (`php artisan native:plugin:register vendor/plugin-name`) and the app
+  is rebuilt.
