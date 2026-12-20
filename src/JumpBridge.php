@@ -24,6 +24,12 @@ class JumpBridge
 
     private float $timeout;
 
+    /**
+     * The bridge could not be reached and this process is not under Jump, so
+     * it won't be there for the next call either. See ensureConnected().
+     */
+    private bool $unreachable = false;
+
     public function __construct(string $host = '127.0.0.1', int $port = 3001, float $timeout = 600.0)
     {
         $this->host = $host;
@@ -134,21 +140,42 @@ class JumpBridge
         return json_encode($decoded['result'] ?? []);
     }
 
+    /**
+     * Connect to the Jump server, if there is one.
+     *
+     * This polyfill is loaded for every process on the dev machine, so plain
+     * `php artisan` commands and ordinary web requests come through here too,
+     * several times while the app boots. Windows takes two seconds or more to
+     * refuse a connection to a closed local port, where macOS and Linux refuse
+     * at once, so without care each of those calls holds the boot up.
+     *
+     * `native:jump` exports the port, and under it a failed connection is
+     * retried on the next call: the server may still be starting. Without that
+     * export the default port is tried once, briefly, for a server somebody
+     * runs themselves, and a miss is remembered.
+     */
     private function ensureConnected(): void
     {
         if ($this->socket !== null && ! feof($this->socket)) {
             return;
         }
 
+        if ($this->unreachable) {
+            return;
+        }
+
+        $underJump = System::runningInJump();
+
         $this->socket = @stream_socket_client(
             "tcp://{$this->host}:{$this->port}",
             $errno,
             $errstr,
-            5.0
+            $underJump ? 5.0 : 0.1
         );
 
         if ($this->socket === false) {
             $this->socket = null;
+            $this->unreachable = ! $underJump;
 
             return;
         }
