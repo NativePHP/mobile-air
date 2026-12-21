@@ -319,7 +319,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
 
         modifier = modifier
             .nodeAccessibility(node)
-            .nodeLayout(node.layout, safeAreaTop, safeAreaBottom, availableWidth, availableHeight, safeAreaLeft, safeAreaRight)
+            .nodeLayout(node.layout, safeAreaTop, safeAreaBottom, availableWidth, availableHeight, safeAreaLeft, safeAreaRight, node.effectiveDisplay(isDarkMode))
 
         // In-place text change animation (`content_transition` — numeric
         // roll / crossfade). Wraps the content in AnimatedContent keyed on

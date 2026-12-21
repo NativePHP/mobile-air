@@ -287,7 +287,8 @@ fun Modifier.nodeLayout(
     availableWidth: Float,
     availableHeight: Float,
     safeAreaLeft: Float = 0f,
-    safeAreaRight: Float = 0f
+    safeAreaRight: Float = 0f,
+    display: Int = layout?.display ?: Display.FLEX
 ): Modifier {
     if (layout == null) return this
 
@@ -329,7 +330,7 @@ fun Modifier.nodeLayout(
     }
 
     // Display none
-    if (layout.display == Display.NONE) {
+    if (display == Display.NONE) {
         mod = mod.size(0.dp).alpha(0f)
     }
 

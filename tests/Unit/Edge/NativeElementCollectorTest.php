@@ -186,6 +186,58 @@ it('sends a dark border colour as a prop, as before', function (string $type) {
         ->and($tree)->not->toHaveKey('style');
 })->with(['column', 'divider']);
 
+it('sends dark:hidden as a dark display prop', function () {
+    NativeElementCollector::leaf('column', ['class' => 'dark:hidden']);
+
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['props']['dark_display'])->toBe(1)
+        ->and($tree['layout'] ?? [])->not->toHaveKey('display');
+});
+
+it('sends a dark display beside the layout display', function () {
+    NativeElementCollector::leaf('column', ['class' => 'hidden dark:flex']);
+
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props']['dark_display'])->toBe(0);
+});
+
+it('sends no dark display without a dark: display class', function () {
+    NativeElementCollector::leaf('column', ['class' => 'hidden dark:bg-[#000000]']);
+
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props'])->toHaveKey('dark_bg_color')
+        ->not->toHaveKey('dark_display');
+});
+
+it('sends a dark display from programmatic class()', function () {
+    $tree = Column::make()->class('hidden dark:flex')->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props']['dark_display'])->toBe(0);
+});
+
+it('keeps the hidden attribute over a dark display', function (string $type) {
+    NativeElementCollector::leaf($type, ['hidden' => true, 'class' => 'dark:flex dark:bg-[#000000]']);
+
+    $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props'])->toHaveKey('dark_bg_color')
+        ->not->toHaveKey('dark_display');
+})->with(['column', 'divider']);
+
+it('keeps hidden() over a dark display from programmatic class()', function () {
+    $tree = Column::make()->class('dark:flex')->hidden()->toArray(new CallbackRegistry);
+
+    expect($tree['layout']['display'])->toBe(1)
+        ->and($tree['props'] ?? [])->not->toHaveKey('dark_display');
+});
+
 it('sends a border colour without a width from programmatic class()', function () {
     $tree = Divider::make()->class('border-[#FF0000]')->toArray(new CallbackRegistry);
 
