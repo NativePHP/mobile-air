@@ -20,6 +20,7 @@ internal object SharedValueAnimator {
     private const val LONGEST_FRAME = 0.25
 
     private val runs = mutableMapOf<Int, SharedValueRun>()
+    private val counts = mutableMapOf<Int, Int>()
     private var lastFrame: Long? = null
     private var scheduled = false
     private val frame = Choreographer.FrameCallback { nanos -> onFrame(nanos) }
@@ -29,6 +30,8 @@ internal object SharedValueAnimator {
      * hasn't seen.
      */
     fun animate(id: Int, motion: SharedValueMotion, from: Double?, initial: Double) {
+        counts[id] = count(id) + 1
+
         val start = from ?: SharedValueStore.current(id)?.toDouble() ?: initial
 
         // Off when animations are removed in the accessibility settings.
@@ -52,6 +55,9 @@ internal object SharedValueAnimator {
             schedule()
         }
     }
+
+    /** See [SharedValueStore.motionCount]. */
+    fun count(id: Int): Int = counts[id] ?: 0
 
     fun stop(id: Int) {
         runs.remove(id)

@@ -16,12 +16,16 @@ final class SharedValueAnimator: NSObject {
     private static let longestFrame: CFTimeInterval = 0.25
 
     private var runs: [Int: SharedValueRun] = [:]
+    /// See `SharedValueStore.motionCount(for:)`.
+    private(set) var counts: [Int: Int] = [:]
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval?
 
     /// `from` moves the value first. `initial` is only for one the store
     /// hasn't seen.
     func animate(_ id: Int, _ motion: SharedValueMotion, from: Double?, initial: Double) {
+        counts[id, default: 0] += 1
+
         let store = SharedValueStore.shared
         let start = from ?? store.current(id).map(Double.init) ?? initial
 

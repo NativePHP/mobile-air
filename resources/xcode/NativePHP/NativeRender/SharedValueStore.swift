@@ -50,6 +50,14 @@ final class SharedValueStore: ObservableObject {
         write(value, for: id)
     }
 
+    /// How many motions PHP has started on the value, jumps included. An
+    /// animation of a renderer's own, such as a drag settling after the
+    /// finger lifted, gives way once this is no longer what it was when it
+    /// began: its next `set` would end PHP's motion.
+    func motionCount(for id: Int) -> Int {
+        SharedValueAnimator.shared.counts[id] ?? 0
+    }
+
     /// `set` for the animator itself.
     func write(_ value: CGFloat, for id: Int) {
         let cell = cell(id)

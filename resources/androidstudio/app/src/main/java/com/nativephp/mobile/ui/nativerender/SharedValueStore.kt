@@ -37,6 +37,14 @@ object SharedValueStore {
         write(id, value)
     }
 
+    /**
+     * How many motions PHP has started on the value, jumps included. An
+     * animation of a renderer's own, such as a drag settling after the
+     * finger lifted, gives way once this is no longer what it was when it
+     * began: its next [set] would end PHP's motion.
+     */
+    fun motionCount(id: Int): Int = SharedValueAnimator.count(id)
+
     /** [set] for the animator itself. */
     internal fun write(id: Int, value: Float) {
         entry(id).value = value
