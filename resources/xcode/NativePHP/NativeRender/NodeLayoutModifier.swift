@@ -16,9 +16,25 @@ struct NodeLayoutModifier: ViewModifier {
     /// that keep state (`NativeUINode.keepsState`) need that; others save a
     /// layer.
     var alwaysPads = true
+    /// Set for a node with a `width` or `height` bound to a shared value.
+    var boundProps: GenericProps?
 
+    /// Used for a node with a bound size (see `ResolvedNodeView.laidOut`).
+    /// Its content is cut off at the size, so a box that closes takes what
+    /// is in it along.
     func body(content: Content) -> some View {
         apply(to: content)
+            .clipped()
+            .allowsHitTesting(boundWidth != 0 && boundHeight != 0)
+    }
+
+    private var boundWidth: CGFloat? { bound("width") }
+    private var boundHeight: CGFloat? { bound("height") }
+
+    private func bound(_ prop: String) -> CGFloat? {
+        guard let boundProps else { return nil }
+        let initial = CGFloat((prop == "width" ? layout?.width : layout?.height) ?? 0)
+        return SharedValueStore.shared.bound(prop, in: boundProps, initial: initial).map { max(0, $0) }
     }
 
     /// The same layers as `body`, put straight onto `content`.
@@ -84,7 +100,9 @@ struct NodeLayoutModifier: ViewModifier {
         guard let l = layout else { return .infinity }
 
         let base: CGFloat
-        if l.widthMode == SizeMode.fill {
+        if let boundWidth {
+            base = boundWidth
+        } else if l.widthMode == SizeMode.fill {
             base = .infinity
         } else if l.widthMode == SizeMode.percent, l.width > 0 {
             base = availableWidth * CGFloat(l.width) / 100
@@ -104,7 +122,9 @@ struct NodeLayoutModifier: ViewModifier {
         guard let l = layout else { return .infinity }
 
         let base: CGFloat
-        if l.heightMode == SizeMode.fill {
+        if let boundHeight {
+            base = boundHeight
+        } else if l.heightMode == SizeMode.fill {
             base = .infinity
         } else if l.heightMode == SizeMode.percent, l.height > 0 {
             base = availableHeight * CGFloat(l.height) / 100
@@ -130,6 +150,7 @@ struct NodeLayoutModifier: ViewModifier {
     // MARK: - Size Resolution
 
     private var fixedWidth: CGFloat? {
+        if let boundWidth { return boundWidth }
         guard let l = layout else { return nil }
         if l.widthMode == SizeMode.fixed, l.width > 0 { return CGFloat(l.width) }
         // FILL: don't set idealWidth — let SwiftUI use the parent's proposal
@@ -144,6 +165,7 @@ struct NodeLayoutModifier: ViewModifier {
     }
 
     private var fixedHeight: CGFloat? {
+        if let boundHeight { return boundHeight }
         guard let l = layout else { return nil }
         if l.heightMode == SizeMode.fixed, l.height > 0 { return CGFloat(l.height) }
         // FILL: same reasoning as fixedWidth above.

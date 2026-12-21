@@ -127,6 +127,70 @@ it('takes a cubic-bezier easing', function () {
     expect(Motion::timing(1, easing: [0.2, 1.4, 0.4, 1])->toArray()['steps'][0]['curve'])->toBe([0.2, 1.4, 0.4, 1.0]);
 });
 
+// ── Easings and decay ───────────────────────────────
+
+function easingTable(string|Closure $easing): array
+{
+    return Motion::timing(1, easing: $easing)->toArray()['steps'][0];
+}
+
+it('sends other easings as a table of the curve', function (string $easing) {
+    $step = easingTable($easing);
+
+    expect($step)->not->toHaveKey('curve')
+        ->and($step['table'])->toHaveCount(121)
+        ->and($step['table'][0])->toEqualWithDelta(0, 0.001)
+        ->and($step['table'][120])->toEqualWithDelta(1, 0.001)
+        ->and($step['hold'])->toBeFalse();
+})->with(['ease-in-bounce', 'ease-out-bounce', 'ease-in-out-bounce', 'ease-in-elastic', 'ease-out-elastic', 'ease-in-out-elastic']);
+
+it('goes past the end with back and elastic, but not with bounce', function () {
+    expect(max(easingTable('ease-out-elastic')['table']))->toBeGreaterThan(1.1)
+        ->and(max(easingTable('ease-out-bounce')['table']))->toBeLessThanOrEqual(1.0)
+        ->and(easingTable('ease-out-back')['curve'])->toBe([0.34, 1.56, 0.64, 1.0]);
+});
+
+it('takes a closure as an easing, and calls it only here', function () {
+    $calls = 0;
+    $step = easingTable(function (float $t) use (&$calls) {
+        $calls++;
+
+        return $t ** 2;
+    });
+
+    expect($step['table'][60])->toBe(0.25)->and($calls)->toBe(121);
+});
+
+it('jumps with steps()', function () {
+    expect(easingTable('steps(4)'))->toMatchArray(['table' => [0.0, 0.25, 0.5, 0.75], 'hold' => true]);
+});
+
+it('sends a decay and knows where it ends', function () {
+    $bridge = FakeBridge::enable();
+    $x = SharedValue::make(100);
+
+    $x->decay(velocity: 1000, max: 400);
+
+    expect(lastMotion($bridge)['steps'])->toBe([
+        ['kind' => 'decay', 'deceleration' => 0.998, 'velocity' => 1000.0, 'max' => 400.0],
+    ])->and($x->value())->toBe(400.0)
+        ->and(Motion::decay(1000)->endsAt(0))->toEqualWithDelta(499.4998, 0.001)
+        ->and(Motion::decay()->endsAt(30))->toBe(30.0);
+});
+
+it('rejects easings and decays native could not play', function (Closure $make) {
+    expect($make)->toThrow(InvalidArgumentException::class);
+})->with([
+    'unknown direction' => [fn () => Motion::timing(1, easing: 'bounce')],
+    'no steps' => [fn () => Motion::timing(1, easing: 'steps(0)')],
+    'too many steps' => [fn () => Motion::timing(1, easing: 'steps(501)')],
+    'closure without a number' => [fn () => Motion::timing(1, easing: fn () => 'half')],
+    'closure off to infinity' => [fn () => Motion::timing(1, easing: fn (float $t) => log($t))],
+    'speeding up' => [fn () => Motion::decay(100, deceleration: 1)],
+    'limits swapped' => [fn () => Motion::decay(100, min: 5, max: 1)],
+    'decay played back' => [fn () => Motion::decay(100)->repeat(2, reverse: true)],
+]);
+
 // ── setValue() and stop() ───────────────────────────
 
 it('reaches native through setValue() only once the value was animated', function () {

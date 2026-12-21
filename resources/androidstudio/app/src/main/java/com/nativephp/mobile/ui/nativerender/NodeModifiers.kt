@@ -27,10 +27,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 
 // MARK: - Linear Gradient
@@ -139,7 +142,7 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
     if (style == null) return this
 
     var mod = this
-    val radius = style.borderRadius
+    val radius = (SharedValueStore.bound("border-radius", props, style.borderRadius) ?: style.borderRadius).coerceAtLeast(0f)
 
     // Opacity (with dark mode override).
     //
@@ -166,7 +169,8 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
 
     // Background color (with dark mode override)
     val darkBg = if (isDarkMode) props.getColor("dark_bg_color", 0) else 0
-    val bgArgb = if (darkBg != 0) darkBg else style.bgColor
+    val boundBg = SharedValueStore.boundColor("bg", props, style.bgColor)
+    val bgArgb = boundBg ?: if (darkBg != 0) darkBg else style.bgColor
     val shape = nodeShape(radius, props)
 
     // Elevation `shadow-*` — must come before background. Compose shadow
@@ -219,7 +223,7 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
 
     // Background — a linear gradient wins over the flat color when declared,
     // matching CSS where background-image paints over background-color.
-    val gradient = linearGradientBrush(props, isDarkMode)
+    val gradient = if (boundBg == null) linearGradientBrush(props, isDarkMode) else null
 
     if (gradient != null) {
         mod = mod.background(gradient, shape)
@@ -241,7 +245,8 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
     // Border
     if (style.borderWidth > 0f) {
         val darkBorder = if (isDarkMode) props.getColor("dark_border_color", 0) else 0
-        val borderArgb = if (darkBorder != 0) darkBorder else style.borderColor
+        val borderArgb = SharedValueStore.boundColor("border-color", props, style.borderColor)
+            ?: if (darkBorder != 0) darkBorder else style.borderColor
         if (borderArgb != 0) {
             val borderColor = argbToComposeColor(borderArgb)
             if (borderColor != Color.Transparent) {
@@ -495,3 +500,31 @@ fun Modifier.nodeAccessibility(node: NativeUINode): Modifier {
     return clearAndSetSemantics { contentDescription = description }
 }
 
+
+/**
+ * A `width` or `height` bound to a shared value. The value is read while
+ * measuring, so a frame of it lays out again without recomposing.
+ */
+internal fun Modifier.boundSize(node: NativeUINode): Modifier {
+    val props = node.props
+    val bindsWidth = props.has("width_sv")
+    val bindsHeight = props.has("height_sv")
+    if (!bindsWidth && !bindsHeight) return this
+
+    return layout { measurable, constraints ->
+        fun size(prop: String, initial: Float?): Int =
+            (SharedValueStore.bound(prop, props, initial ?: 0f) ?: 0f).coerceAtLeast(0f).dp.roundToPx()
+
+        val width = if (bindsWidth) constraints.constrainWidth(size("width", node.layout?.width)) else null
+        val height = if (bindsHeight) constraints.constrainHeight(size("height", node.layout?.height)) else null
+        val placeable = measurable.measure(
+            constraints.copy(
+                minWidth = width ?: constraints.minWidth,
+                maxWidth = width ?: constraints.maxWidth,
+                minHeight = height ?: constraints.minHeight,
+                maxHeight = height ?: constraints.maxHeight,
+            ),
+        )
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+}

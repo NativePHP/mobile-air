@@ -3,6 +3,7 @@ package com.nativephp.mobile.ui.nativerender
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -27,16 +28,16 @@ internal class SharedValueMotion private constructor(
     val wait: Double,
 ) {
     sealed interface Step {
-        /** Null for a step that stays where it is. */
+        /** Null for a step that isn't given where to end. */
         val target: Double? get() = null
         val takesTime: Boolean
 
         fun headingFor(target: Double): Step = this
 
-        /** Seconds, and the control points of a cubic-bezier. */
-        class Timing(override val target: Double, val duration: Double, val curve: DoubleArray) : Step {
+        /** Seconds. */
+        class Timing(override val target: Double, val duration: Double, val easing: SharedValueEasing) : Step {
             override val takesTime get() = duration > 0
-            override fun headingFor(target: Double) = Timing(target, duration, curve)
+            override fun headingFor(target: Double) = Timing(target, duration, easing)
         }
 
         /** Without a velocity it carries on at the speed the value has. */
@@ -51,6 +52,19 @@ internal class SharedValueMotion private constructor(
             override fun headingFor(target: Double) = Spring(target, stiffness, damping, mass, velocity)
         }
 
+        /**
+         * Slows down from a speed, by default the one the value has. [rate]
+         * is how much of it goes per second, as the exponent of e.
+         */
+        class Decay(val velocity: Double?, val rate: Double, val low: Double?, val high: Double?) : Step {
+            override val takesTime get() = true
+
+            fun end(start: Double, velocity: Double): Double = clamp(start + velocity / rate)
+
+            fun clamp(value: Double): Double =
+                max(low ?: Double.NEGATIVE_INFINITY, min(high ?: Double.POSITIVE_INFINITY, value))
+        }
+
         class Wait(val duration: Double) : Step {
             override val takesTime get() = duration > 0
         }
@@ -60,10 +74,15 @@ internal class SharedValueMotion private constructor(
      * Where a phone with animations removed puts a value that starts at
      * [start]: where the motion ends, or where it is for one that never does.
      */
-    fun restingPoint(start: Double): Double {
+    fun restingPoint(start: Double, velocity: Double = 0.0): Double {
         val rounds = times ?: return start
         if (reverse && rounds % 2 == 0) return start
-        return steps.lastOrNull { it.target != null }?.target ?: start
+        return steps.foldIndexed(start) { index, point, step ->
+            when (step) {
+                is Step.Decay -> step.end(point, step.velocity ?: if (index == 0 && wait == 0.0) velocity else 0.0)
+                else -> step.target ?: point
+            }
+        }
     }
 
     companion object {
@@ -86,10 +105,14 @@ internal class SharedValueMotion private constructor(
             val wait = number(parameters["wait"]) ?: 0.0
             if (wait < 0) return null
 
+            // Nothing says where a decay began, so it can't play back to there.
+            val reverse = parameters["reverse"] as? Boolean ?: false
+            if (reverse && steps.any { it is Step.Decay }) return null
+
             return SharedValueMotion(
                 steps = steps,
                 times = times.takeIf { it != 0 },
-                reverse = parameters["reverse"] as? Boolean ?: false,
+                reverse = reverse,
                 wait = wait / 1000,
             )
         }
@@ -101,10 +124,7 @@ internal class SharedValueMotion private constructor(
                 "timing" -> {
                     val to = number(raw.opt("to")) ?: return null
                     val ms = number(raw.opt("ms"))?.takeIf { it >= 0 } ?: return null
-                    val points = raw.optJSONArray("curve")?.takeIf { it.length() == 4 } ?: return null
-                    val curve = DoubleArray(4) { number(points.opt(it)) ?: return null }
-                    if (curve[0] !in 0.0..1.0 || curve[2] !in 0.0..1.0) return null
-                    return Step.Timing(to, ms / 1000, curve)
+                    return Step.Timing(to, ms / 1000, SharedValueEasing.parse(raw) ?: return null)
                 }
                 "spring" -> {
                     val to = number(raw.opt("to")) ?: return null
@@ -112,6 +132,13 @@ internal class SharedValueMotion private constructor(
                     val damping = number(raw.opt("damping"))?.takeIf { it > 0 } ?: return null
                     val mass = number(raw.opt("mass"))?.takeIf { it > 0 } ?: return null
                     return Step.Spring(to, stiffness, damping, mass, number(raw.opt("velocity")))
+                }
+                "decay" -> {
+                    val deceleration = number(raw.opt("deceleration"))?.takeIf { it > 0 && it < 1 } ?: return null
+                    val low = number(raw.opt("min"))
+                    val high = number(raw.opt("max"))
+                    if (low != null && high != null && low > high) return null
+                    return Step.Decay(number(raw.opt("velocity")), -1000 * ln(deceleration), low, high)
                 }
                 "wait" -> return Step.Wait((number(raw.opt("ms"))?.takeIf { it >= 0 } ?: return null) / 1000)
                 else -> return null
@@ -195,12 +222,12 @@ internal class SharedValueRun(
                 val distance = step.target - stepStart
                 if (elapsed >= step.duration) {
                     value = step.target
-                    velocity = if (step.duration > 0) distance * CubicBezier.slope(step.curve, 1.0) / step.duration else 0.0
+                    velocity = if (step.duration > 0) distance * step.easing.slope(1.0) / step.duration else 0.0
                     return elapsed - step.duration
                 }
                 val progress = elapsed / step.duration
-                value = stepStart + distance * CubicBezier.value(step.curve, progress)
-                velocity = distance * CubicBezier.slope(step.curve, progress) / step.duration
+                value = stepStart + distance * step.easing.value(progress)
+                velocity = distance * step.easing.slope(progress) / step.duration
                 return null
             }
             is SharedValueMotion.Step.Spring -> {
@@ -211,6 +238,21 @@ internal class SharedValueRun(
                     return null
                 }
                 value = step.target
+                velocity = 0.0
+                return 0.0
+            }
+            is SharedValueMotion.Step.Decay -> {
+                val v0 = step.velocity ?: stepVelocity
+                val left = exp(-step.rate * elapsed)
+                val position = stepStart + v0 / step.rate * (1 - left)
+                val bounded = step.clamp(position)
+                // Done at a limit, or a thousandth from where it is going.
+                if (v0 != 0.0 && left > 0.001 && bounded == position) {
+                    value = position
+                    velocity = v0 * left
+                    return null
+                }
+                value = if (bounded != position) bounded else step.end(stepStart, v0)
                 velocity = 0.0
                 return 0.0
             }
@@ -283,20 +325,98 @@ private fun springState(x0: Double, v0: Double, spring: SharedValueMotion.Step.S
     return SpringState(x, v, abs(x) <= rest && abs(v) <= rest * w)
 }
 
+/** How a timing gets from start to end. */
+internal sealed interface SharedValueEasing {
+    /** [x] runs from 0 to 1. */
+    fun value(x: Double): Double
+
+    /** How fast [value] changes at [x], as a fraction of the whole way per whole duration. */
+    fun slope(x: Double): Double {
+        val step = 0.001
+        val low = max(0.0, x - step)
+        val high = min(1.0, low + step)
+        return (value(high) - value(low)) / (high - low)
+    }
+
+    /** The control points of a cubic-bezier. */
+    class Bezier(private val curve: DoubleArray) : SharedValueEasing {
+        override fun value(x: Double) = CubicBezier.value(curve, x)
+    }
+
+    /** The curve's values at even distances, first to last. */
+    class Table(private val table: DoubleArray) : SharedValueEasing {
+        override fun value(x: Double): Double {
+            val place = x.coerceIn(0.0, 1.0) * (table.size - 1)
+            val index = min(place.toInt(), table.size - 2)
+            return table[index] + (place - index) * (table[index + 1] - table[index])
+        }
+    }
+
+    /** Jumps from one value to the next, so it has no speed to carry on with. */
+    class Steps(private val table: DoubleArray) : SharedValueEasing {
+        override fun value(x: Double) = if (x >= 1) 1.0 else table[max(0, (x * table.size).toInt())]
+        override fun slope(x: Double) = 0.0
+    }
+
+    companion object {
+        private const val MAX_ENTRIES = 512
+
+        fun parse(raw: JSONObject): SharedValueEasing? {
+            val table = raw.optJSONArray("table")
+            val points = table ?: raw.optJSONArray("curve") ?: return null
+            if (points.length() > MAX_ENTRIES) return null
+            val numbers = DoubleArray(points.length()) { SharedValueMotion.number(points.opt(it)) ?: return null }
+
+            return when {
+                table == null -> Bezier(numbers).takeIf {
+                    numbers.size == 4 && numbers[0] in 0.0..1.0 && numbers[2] in 0.0..1.0
+                }
+                raw.optBoolean("hold") -> Steps(numbers).takeIf { numbers.isNotEmpty() }
+                else -> Table(numbers).takeIf { numbers.size >= 2 }
+            }
+        }
+    }
+}
+
+/**
+ * How fast something other than a motion, such as a finger, is moving a
+ * value, from its writes. Times are in seconds.
+ */
+internal class SharedValueSpeed(private var value: Double, private var time: Double) {
+    private var speed = 0.0
+
+    fun movedTo(value: Double, time: Double) {
+        val passed = time - this.time
+        // A second write in the same instant, as when a finger lifts, says
+        // nothing about the speed.
+        if (passed < 0.002) {
+            this.value = value
+            return
+        }
+        val latest = (value - this.value) / passed
+        speed = if (passed > MEMORY) 0.0 else if (speed == 0.0) latest else speed * 0.4 + latest * 0.6
+        this.value = value
+        this.time = time
+    }
+
+    /** Units per second. */
+    fun current(time: Double): Double = if (time - this.time > MEMORY) 0.0 else speed
+
+    private companion object {
+        /**
+         * Seconds without a write after which the value counts as still. Long
+         * enough for PHP to answer a finger that lifted.
+         */
+        const val MEMORY = 0.12
+    }
+}
+
 /** CSS `cubic-bezier()`: a curve is x1, y1, x2, y2. */
 private object CubicBezier {
     fun value(curve: DoubleArray, x: Double): Double {
         if (x <= 0) return 0.0
         if (x >= 1) return 1.0
         return point(curve[1], curve[3], solve(curve, x))
-    }
-
-    /** How fast [value] changes at [x], as a fraction of the whole way per whole duration. */
-    fun slope(curve: DoubleArray, x: Double): Double {
-        val step = 0.001
-        val low = max(0.0, x - step)
-        val high = min(1.0, low + step)
-        return (value(curve, high) - value(curve, low)) / (high - low)
     }
 
     /** x only ever rises along the curve, so halving always finds it. */

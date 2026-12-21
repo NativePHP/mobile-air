@@ -29,10 +29,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
+
+private val BOUND_TRANSFORMS = listOf(
+    "translate-x_sv", "translate-y_sv",
+    "scale_sv", "scale-x_sv", "scale-y_sv",
+    "rotate_sv", "rotate-x_sv", "rotate-y_sv",
+)
 
 /**
  * Recursive composable that renders a NativeUINode and its children.
@@ -68,7 +75,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // Start with flex modifier from parent (weight, margin), then add own modifiers.
         // Order: margin/weight → style (background/border) → layout (padding) → gestures
         // Background must come BEFORE padding so it covers the padded area (CSS box model).
-        val base = overrideModifier ?: run {
+        val base = (overrideModifier ?: run {
             // No parent FlexContainer — apply size from node layout directly
             var mod: Modifier = Modifier
             val layout = node.layout
@@ -77,14 +84,14 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 // within its bound rather than being clamped afterwards —
                 // same ordering rule as `buildChildModifier`.
                 mod = mod.applySizeConstraints(layout)
-                when (layout.widthMode) {
+                if (!node.props.has("width_sv")) when (layout.widthMode) {
                     SizeMode.FILL -> mod = mod.fillMaxWidth()
                     SizeMode.FIXED -> if (layout.width > 0f) mod = mod.width(layout.width.dp)
                     SizeMode.PERCENT -> if (layout.width > 0f) {
                         mod = mod.fillMaxWidth((layout.width / 100f).coerceIn(0f, 1f))
                     }
                 }
-                when (layout.heightMode) {
+                if (!node.props.has("height_sv")) when (layout.heightMode) {
                     SizeMode.FILL -> mod = mod.fillMaxHeight()
                     SizeMode.FIXED -> if (layout.height > 0f) mod = mod.height(layout.height.dp)
                     SizeMode.PERCENT -> if (layout.height > 0f) {
@@ -93,7 +100,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 }
             }
             mod
-        }
+        }).boundSize(node)
         // Order matters: gestures must come BEFORE padding so the
         // clickable bounds cover the FULL sized surface (background +
         // padding region), not just the inner content rect. Compose
@@ -122,39 +129,38 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // unconditionally: it'd cut off children that legitimately
         // overflow the rounded shape.
         val hasPress = node.onPress != 0 || node.onLongPress != 0
-        val radius = node.style?.borderRadius ?: 0f
+        val literalRadius = node.style?.borderRadius ?: 0f
+        val radius = (SharedValueStore.bound("border-radius", node.props, literalRadius) ?: literalRadius).coerceAtLeast(0f)
 
         // ── Phase 1a/1b — animation + transform value resolution ─────
         val animateDuration = node.props.getFloat("animate-duration", 0f)
         val animateLoop = node.props.getBool("animate-loop")
 
         // SharedValue bindings (companion `_sv` props) take precedence
-        // over literals. The `evaluate` call is @Composable — its
-        // mutableState read subscribes the caller to recomposition.
-        // The literal (PHP's snapshot of the SharedValue at publish
-        // time) doubles as evaluate's `initial`, so an id the store
-        // hasn't seen yet — fresh from a re-render that minted a new
-        // SharedValue — renders at its initial value instead of 0.
-        val txRef = node.props.getString("translate-x_sv", "")
-        val tyRef = node.props.getString("translate-y_sv", "")
-        val scRef = node.props.getString("scale_sv", "")
-        val rtRef = node.props.getString("rotate_sv", "")
-        val opRef = node.props.getString("opacity_sv", "")
+        // over literals. Reading the value here subscribes this composable
+        // to it. The literal (PHP's snapshot of the SharedValue at publish
+        // time) doubles as the number for an id the store hasn't seen yet
+        // — fresh from a re-render that minted a new SharedValue — so it
+        // renders at its initial value instead of 0.
+        fun transform(prop: String, identity: Float = 0f): Float {
+            val literal = node.props.getFloat(prop, identity)
+            return SharedValueStore.bound(prop, node.props, literal) ?: literal
+        }
 
-        val txLit = node.props.getFloat("translate-x", 0f)
-        val tyLit = node.props.getFloat("translate-y", 0f)
-        val scLit = node.props.getFloat("scale", 1f)
-        val rtLit = node.props.getFloat("rotate", 0f)
-
-        val translateX = if (txRef.isNotEmpty()) SharedValueStore.evaluate(txRef, txLit) ?: 0f else txLit
-        val translateY = if (tyRef.isNotEmpty()) SharedValueStore.evaluate(tyRef, tyLit) ?: 0f else tyLit
-        val scaleVal   = if (scRef.isNotEmpty()) SharedValueStore.evaluate(scRef, scLit) ?: 1f else scLit
-        val rotateVal  = if (rtRef.isNotEmpty()) SharedValueStore.evaluate(rtRef, rtLit) ?: 0f else rtLit
+        val translateX = transform("translate-x")
+        val translateY = transform("translate-y")
+        val scaleVal = transform("scale", 1f)
+        val scaleXVal = scaleVal * transform("scale-x", 1f)
+        val scaleYVal = scaleVal * transform("scale-y", 1f)
+        val rotateVal = transform("rotate")
+        val rotateXVal = transform("rotate-x")
+        val rotateYVal = transform("rotate-y")
 
         val hasTransforms = translateX != 0f || translateY != 0f
-            || scaleVal != 1f || rotateVal != 0f
-        val hasSharedBinding = txRef.isNotEmpty() || tyRef.isNotEmpty()
-            || scRef.isNotEmpty() || rtRef.isNotEmpty() || opRef.isNotEmpty()
+            || scaleXVal != 1f || scaleYVal != 1f
+            || rotateVal != 0f || rotateXVal != 0f || rotateYVal != 0f
+        val opacityBound = node.props.has("opacity_sv")
+        val hasSharedBinding = opacityBound || BOUND_TRANSFORMS.any { node.props.has(it) }
         val needsAnimLayer = animateDuration > 0f || hasTransforms || animateLoop || hasSharedBinding
 
         // Compute animated values upfront so we can build the modifier
@@ -165,8 +171,11 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         var animAlpha = 1f
         var animTx = 0f
         var animTy = 0f
-        var animScale = 1f
+        var animScaleX = 1f
+        var animScaleY = 1f
         var animRotate = 0f
+        var animRotateX = 0f
+        var animRotateY = 0f
         var applyAnimAlpha = false
 
         if (needsAnimLayer) {
@@ -177,8 +186,8 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 style != null -> style.opacity
                 else -> 1f
             }
-            val targetOpacity = if (opRef.isNotEmpty()) SharedValueStore.evaluate(opRef, node.props.getFloat("opacity", literalOpacity)) ?: literalOpacity
-                                else literalOpacity
+            val targetOpacity = SharedValueStore.bound("opacity", node.props, node.props.getFloat("opacity", literalOpacity))
+                ?: literalOpacity
             val easingName = node.props.getString("animate-easing", "ease-in-out")
             val isSpring = easingName == "spring"
             val easing: Easing = when (easingName) {
@@ -218,17 +227,23 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 animAlpha   = infinite.animateFloat(initialValue = 1f, targetValue = targetOpacity, animationSpec = loopSpec, label = "loop_alpha").value
                 animTx      = infinite.animateFloat(initialValue = 0f, targetValue = translateX,    animationSpec = loopSpec, label = "loop_tx").value
                 animTy      = infinite.animateFloat(initialValue = 0f, targetValue = translateY,    animationSpec = loopSpec, label = "loop_ty").value
-                animScale   = infinite.animateFloat(initialValue = 1f, targetValue = scaleVal,      animationSpec = loopSpec, label = "loop_scale").value
+                animScaleX  = infinite.animateFloat(initialValue = 1f, targetValue = scaleXVal,     animationSpec = loopSpec, label = "loop_scale_x").value
+                animScaleY  = infinite.animateFloat(initialValue = 1f, targetValue = scaleYVal,     animationSpec = loopSpec, label = "loop_scale_y").value
                 animRotate  = infinite.animateFloat(initialValue = 0f, targetValue = rotateVal,     animationSpec = loopSpec, label = "loop_rotate").value
+                animRotateX = infinite.animateFloat(initialValue = 0f, targetValue = rotateXVal,    animationSpec = loopSpec, label = "loop_rotate_x").value
+                animRotateY = infinite.animateFloat(initialValue = 0f, targetValue = rotateYVal,    animationSpec = loopSpec, label = "loop_rotate_y").value
                 applyAnimAlpha = true
             } else {
                 val spec: androidx.compose.animation.core.AnimationSpec<Float> = oneShotSpec()
                 animAlpha   = animateFloatAsState(targetValue = targetOpacity, animationSpec = spec, label = "node_alpha").value
                 animTx      = animateFloatAsState(targetValue = translateX,    animationSpec = spec, label = "node_tx").value
                 animTy      = animateFloatAsState(targetValue = translateY,    animationSpec = spec, label = "node_ty").value
-                animScale   = animateFloatAsState(targetValue = scaleVal,      animationSpec = spec, label = "node_scale").value
+                animScaleX  = animateFloatAsState(targetValue = scaleXVal,     animationSpec = spec, label = "node_scale_x").value
+                animScaleY  = animateFloatAsState(targetValue = scaleYVal,     animationSpec = spec, label = "node_scale_y").value
                 animRotate  = animateFloatAsState(targetValue = rotateVal,     animationSpec = spec, label = "node_rotate").value
-                applyAnimAlpha = animateDuration > 0f || opRef.isNotEmpty()
+                animRotateX = animateFloatAsState(targetValue = rotateXVal,    animationSpec = spec, label = "node_rotate_x").value
+                animRotateY = animateFloatAsState(targetValue = rotateYVal,    animationSpec = spec, label = "node_rotate_y").value
+                applyAnimAlpha = animateDuration > 0f || opacityBound
             }
         }
 
@@ -255,7 +270,8 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         //   → nodeGestures                  (clickable; ripple now lives inside the scaled visual)
         //   → nodeAccessibility             (a11y-label replaces the children's semantics, inside the clickable so its action survives)
         //   → nodeLayout                    (padding)
-        var modifier: Modifier = base
+        //   → nodeExit / nodeEnter          (outside everything the node draws, its size included)
+        var modifier: Modifier = Modifier.nodeExit(node).nodeEnter(node).then(base)
 
         // Shared-element morph goes FIRST, i.e. outermost.
         //
@@ -284,9 +300,13 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 // translation is `1/density`× too small.
                 translationX = animTx.dp.toPx()
                 translationY = animTy.dp.toPx()
-                scaleX = animScale
-                scaleY = animScale
+                scaleX = animScaleX
+                scaleY = animScaleY
                 rotationZ = animRotate
+                // Compose's default camera distance, which iOS's
+                // `DepthRotation` copies.
+                rotationX = animRotateX
+                rotationY = animRotateY
             }
         }
 
@@ -297,6 +317,11 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // un-clipped branch and its ripple would bleed past the rounded corners.
         if (hasPress && (radius > 0f || node.props.has("radius_tl"))) {
             modifier = modifier.clip(nodeShape(radius, node.props))
+        }
+        // Its content is cut off at a bound size, so a box that closes takes
+        // what is in it along, as on iOS.
+        if (node.props.has("width_sv") || node.props.has("height_sv")) {
+            modifier = modifier.clipToBounds()
         }
         modifier = modifier.nodeGestures(node, interactionSource.takeIf { hasPressFeedback })
 
@@ -321,6 +346,13 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
             .nodeAccessibility(node)
             .nodeLayout(node.layout, safeAreaTop, safeAreaBottom, availableWidth, availableHeight, safeAreaLeft, safeAreaRight)
 
+        // Last, so children on their way out are drawn on the node's own
+        // background.
+        val exitHost = rememberExitHost(node)
+        if (exitHost != null) {
+            modifier = modifier.then(exitHost.modifier())
+        }
+
         // In-place text change animation (`content_transition` — numeric
         // roll / crossfade). Wraps the content in AnimatedContent keyed on
         // the text prop; absent prop → straight render, hot path unchanged.
@@ -336,14 +368,22 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
             }
         }
 
+        val hostedContent: @Composable () -> Unit = {
+            if (exitHost != null) {
+                CompositionLocalProvider(LocalExitHost provides exitHost) { renderContent() }
+            } else {
+                renderContent()
+            }
+        }
+
         // Opt-in text selection (`select-text` / `select-none`). SelectionContainer
         // makes the whole wrapped subtree one selectable scope (drag handles +
         // Copy toolbar); DisableSelection carves a subtree back out inside a
         // selectable ancestor. Absent prop → rendered as-is (inherits ancestor).
         when (if (node.props.has("selectable")) node.props.getInt("selectable") else -1) {
-            1 -> SelectionContainer { renderContent() }
-            0 -> DisableSelection { renderContent() }
-            else -> renderContent()
+            1 -> SelectionContainer { hostedContent() }
+            0 -> DisableSelection { hostedContent() }
+            else -> hostedContent()
         }
     }
 }

@@ -4,7 +4,7 @@ import Foundation
 /// Namespace: "SharedValue.*"
 ///
 /// Both answer at once. The value moves on the main thread, and PHP isn't
-/// told about its frames.
+/// told about its frames, only about its end when it asked with a token.
 ///
 /// Android twin: `bridge/functions/SharedValueFunctions.kt`.
 enum SharedValueFunctions {
@@ -16,6 +16,8 @@ enum SharedValueFunctions {
     ///   - id: int
     ///   - initial: float, where a value the store hasn't seen is
     ///   - from: (optional) float, where to start instead of where it is
+    ///   - token: (optional) string, posted to PHP in `__sharedValueFinished`
+    ///     once the motion has reached its end
     ///   - steps, times, reverse, wait: see `Motion::toArray()` in PHP
     /// Returns:
     ///   - success: boolean, false when the motion isn't a valid one
@@ -28,9 +30,10 @@ enum SharedValueFunctions {
 
             let from = SharedValueMotion.number(parameters["from"])
             let initial = SharedValueMotion.number(parameters["initial"]) ?? 0
+            let token = parameters["token"] as? String
 
             DispatchQueue.main.async {
-                SharedValueAnimator.shared.animate(id, motion, from: from, initial: initial)
+                SharedValueAnimator.shared.animate(id, motion, from: from, initial: initial, token: token)
             }
 
             return ["success": true]

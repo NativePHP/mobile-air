@@ -527,7 +527,7 @@ private class LayoutAnimationState(val scope: CoroutineScope) {
     val children = HashMap<Pair<Int, String>, ChildMotion>()
 
     fun motion(node: NativeUINode): ChildMotion =
-        children.getOrPut(node.id to node.type) { ChildMotion(appearing = settled) }
+        children.getOrPut(node.id to node.type) { ChildMotion(appearing = settled && !node.props.has("enter")) }
 
     /** Forgets children that have gone and starts the fades of new ones. */
     fun afterFrame(childNodes: List<NativeUINode>) {
@@ -912,11 +912,16 @@ private fun buildChildModifier(
         } else mod
     }
 
+    // A size bound to a shared value is applied by the node itself
+    // (Modifier.boundSize), so nothing here may hold it to another one.
+    val boundWidth = node.props.has("width_sv")
+    val boundHeight = node.props.has("height_sv")
+
     // Main axis: fixed size
-    if (isRow && layout?.widthMode == SizeMode.FIXED && (layout.width) > 0f) {
+    if (isRow && !boundWidth && layout?.widthMode == SizeMode.FIXED && (layout.width) > 0f) {
         mod = mod.width(layout.width.dp)
     }
-    if (!isRow && layout?.heightMode == SizeMode.FIXED && (layout.height) > 0f) {
+    if (!isRow && !boundHeight && layout?.heightMode == SizeMode.FIXED && (layout.height) > 0f) {
         mod = mod.height(layout.height.dp)
     }
 
@@ -946,6 +951,7 @@ private fun buildChildModifier(
     val effectiveAlign = if ((layout?.alignSelf ?: 0) > 0) layout!!.alignSelf else align
     if (isRow) {
         when {
+            boundHeight -> {}
             layout?.heightMode == SizeMode.FIXED && (layout.height) > 0f -> mod = mod.height(layout.height.dp)
             layout?.heightMode == SizeMode.PERCENT && (layout.height) > 0f ->
                 mod = mod.fillMaxHeight((layout.height / 100f).coerceIn(0f, 1f))
@@ -968,6 +974,7 @@ private fun buildChildModifier(
         // content-sized row child, fillMaxWidth would take the whole line.
         val stretchesWidth = LocalDefiniteWidth.current && columnChildStretches(node, align)
         when {
+            boundWidth -> {}
             layout?.widthMode == SizeMode.FIXED && (layout.width) > 0f -> mod = mod.width(layout.width.dp)
             layout?.widthMode == SizeMode.PERCENT && (layout.width) > 0f ->
                 mod = mod.fillMaxWidth((layout.width / 100f).coerceIn(0f, 1f))

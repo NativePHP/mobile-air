@@ -2,6 +2,7 @@
 
 namespace Native\Mobile\Edge;
 
+use Closure;
 use InvalidArgumentException;
 
 /**
@@ -20,6 +21,8 @@ use InvalidArgumentException;
  *
  *     $this->scale->animate(Motion::timing(1.1, ms: 600)->repeat(reverse: true));
  *
+ *     $this->y->animate(Motion::decay(velocity: 1200, max: 400));
+ *
  * Immutable: `delay()` and `repeat()` return a new Motion, so one can be
  * kept and reused. With Reduce Motion (iOS) or animations removed (Android)
  * the value goes straight to where the motion ends, and one that repeats
@@ -29,14 +32,6 @@ final class Motion
 {
     /** The native side refuses more than this. */
     private const MAX_STEPS = 64;
-
-    /** CSS cubic-bezier control points, the same on both platforms. */
-    private const EASINGS = [
-        'linear' => [0.0, 0.0, 1.0, 1.0],
-        'ease-in' => [0.42, 0.0, 1.0, 1.0],
-        'ease-out' => [0.0, 0.0, 0.58, 1.0],
-        'ease-in-out' => [0.42, 0.0, 0.58, 1.0],
-    ];
 
     /**
      * @param  list<array<string, mixed>>  $steps  played in order
@@ -53,16 +48,23 @@ final class Motion
     /**
      * Move to `$to` in `$ms` milliseconds. 0 jumps there.
      *
-     * @param  string|array{0: float, 1: float, 2: float, 3: float}  $easing  linear, ease-in,
-     *                                                                        ease-out, ease-in-out, or the four numbers of a CSS cubic-bezier()
+     * The easing is `linear`, `ease-in`, `ease-out` or `ease-in-out`; one of
+     * the last three with `-back`, `-bounce` or `-elastic` behind it, such as
+     * `ease-out-bounce`; `steps(4)` to jump there in four; the four numbers of
+     * a CSS cubic-bezier(); or a closure of your own that maps time (0 to 1)
+     * to progress. PHP calls the closure here, not on every frame:
+     *
+     *     Motion::timing(200, easing: fn (float $t) => $t ** 3);
+     *
+     * @param  string|array{0: float, 1: float, 2: float, 3: float}|Closure(float): (float|int)  $easing
      */
-    public static function timing(float $to, int $ms = 300, string|array $easing = 'ease-in-out'): self
+    public static function timing(float $to, int $ms = 300, string|array|Closure $easing = 'ease-in-out'): self
     {
         return new self([[
             'kind' => 'timing',
             'to' => self::finite($to, 'to'),
             'ms' => self::duration($ms),
-            'curve' => self::curve($easing),
+            ...Easing::resolve($easing),
         ]]);
     }
 
@@ -92,6 +94,36 @@ final class Motion
         }
 
         return new self([$step]);
+    }
+
+    /**
+     * Slow down from a speed until it stops, as a flicked list does. Without
+     * a `$velocity` (units per second) it carries on at the speed the value
+     * has, a finger's included, so a `@drag-end` handler can let it glide:
+     *
+     *     $this->x->animate(Motion::decay(min: 0, max: 300));
+     *
+     * It stops dead at `$min` and `$max`. `$deceleration` is the share of the
+     * speed left after each millisecond; 0.998 is what iOS lists use, and
+     * 0.99 stops sooner.
+     */
+    public static function decay(?float $velocity = null, float $deceleration = 0.998, ?float $min = null, ?float $max = null): self
+    {
+        if (! ($deceleration > 0 && $deceleration < 1)) {
+            throw new InvalidArgumentException('A deceleration must be between 0 and 1.');
+        }
+
+        $limits = array_filter(['velocity' => $velocity, 'min' => $min, 'max' => $max], fn ($value) => $value !== null);
+
+        foreach ($limits as $name => $value) {
+            self::finite($value, $name);
+        }
+
+        if ($min !== null && $max !== null && $min > $max) {
+            throw new InvalidArgumentException("A decay's min cannot be above its max.");
+        }
+
+        return new self([['kind' => 'decay', 'deceleration' => $deceleration, ...$limits]]);
     }
 
     /** Play motions one after the other, each from where the last one ended. */
@@ -149,19 +181,30 @@ final class Motion
         }
 
         // A round that takes no time would never let the frame end.
-        $takesTime = array_filter($this->steps, fn (array $step) => $step['kind'] === 'spring' || $step['ms'] > 0);
+        $takesTime = array_filter($this->steps, fn (array $step) => ! isset($step['ms']) || $step['ms'] > 0);
 
         if ($times !== 1 && $takesTime === []) {
             throw new InvalidArgumentException('A motion that takes no time cannot repeat.');
         }
 
+        if ($reverse && in_array('decay', array_column($this->steps, 'kind'), true)) {
+            throw new InvalidArgumentException('A decay cannot play backwards.');
+        }
+
         return new self($this->steps, $times, $reverse, $this->wait);
+    }
+
+    /** Whether it repeats forever. */
+    public function isEndless(): bool
+    {
+        return $this->times === null;
     }
 
     /**
      * Where a value that starts at `$from` is once this has played. One
      * that repeats forever never gets there, and answers with the value its
-     * rounds head for.
+     * rounds head for. A decay without a velocity only native knows the end
+     * of, so it counts as staying where it is.
      */
     public function endsAt(float $from): float
     {
@@ -169,10 +212,12 @@ final class Motion
             return $from;
         }
 
-        foreach (array_reverse($this->steps) as $step) {
-            if (isset($step['to'])) {
-                return $step['to'];
-            }
+        foreach ($this->steps as $step) {
+            $from = match ($step['kind']) {
+                'wait' => $from,
+                'decay' => self::decaysTo($from, $step),
+                default => $step['to'],
+            };
         }
 
         return $from;
@@ -193,29 +238,12 @@ final class Motion
         ];
     }
 
-    /** @return list<float> */
-    private static function curve(string|array $easing): array
+    /** @param  array<string, mixed>  $step */
+    private static function decaysTo(float $from, array $step): float
     {
-        if (is_string($easing)) {
-            return self::EASINGS[$easing] ?? throw new InvalidArgumentException(
-                "Unknown easing [{$easing}]. Use ".implode(', ', array_keys(self::EASINGS)).', or four cubic-bezier numbers.'
-            );
-        }
+        $end = $from + ($step['velocity'] ?? 0) / (-1000 * log($step['deceleration']));
 
-        $points = array_values($easing);
-
-        if (count($points) !== 4 || array_filter($points, fn ($point) => ! is_int($point) && ! is_float($point)) !== []) {
-            throw new InvalidArgumentException('A cubic-bezier easing takes four numbers.');
-        }
-
-        $points = array_map(fn ($point) => self::finite((float) $point, 'easing'), $points);
-
-        // Outside 0–1 the curve would run backwards in time.
-        if ($points[0] < 0 || $points[0] > 1 || $points[2] < 0 || $points[2] > 1) {
-            throw new InvalidArgumentException('The first and third cubic-bezier numbers must be between 0 and 1.');
-        }
-
-        return $points;
+        return max($step['min'] ?? -INF, min($step['max'] ?? INF, $end));
     }
 
     private static function duration(int $ms): int

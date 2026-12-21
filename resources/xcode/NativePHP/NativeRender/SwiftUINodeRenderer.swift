@@ -467,6 +467,19 @@ struct NodeView: View, Equatable {
     var body: some View {
         ResolvedNodeView(node: node.resolved(forWidth: windowWidth > 0 ? windowWidth : availableWidth))
     }
+
+    /// SwiftUI's `equatable()`, which every renderer puts around a child,
+    /// plus the child's `enter` and `exit`. They have to be here: SwiftUI
+    /// doesn't see a transition that is inside an `EquatableView`, so the
+    /// child would be gone at once.
+    @ViewBuilder
+    func equatable() -> some View {
+        if node.props.has("enter") || node.props.has("exit") {
+            EquatableView(content: self).modifier(NodePresenceModifier(node: node))
+        } else {
+            EquatableView(content: self)
+        }
+    }
 }
 
 struct ResolvedNodeView: View, Equatable {
@@ -513,16 +526,31 @@ struct ResolvedNodeView: View, Equatable {
         }
     }
 
+    @ViewBuilder
     private var laidOut: some View {
+        if hasBoundSize {
+            // As a modifier, so that a frame of the value only runs its body
+            // and not this view's, which would build the content again.
+            content.modifier(layoutModifier)
+        } else {
+            layoutModifier.apply(to: content)
+        }
+    }
+
+    private var hasBoundSize: Bool {
+        node.props.has("width_sv") || node.props.has("height_sv")
+    }
+
+    private var layoutModifier: NodeLayoutModifier {
         NodeLayoutModifier(
             layout: node.layout,
             availableWidth: availableWidth,
             availableHeight: availableHeight,
             safeAreaTop: safeAreaTop,
             safeAreaBottom: safeAreaBottom,
-            alwaysPads: node.keepsState
+            alwaysPads: node.keepsState,
+            boundProps: hasBoundSize ? node.props : nil
         )
-        .apply(to: content)
     }
 
     // MARK: - Content Dispatch (via plugin registry)
@@ -618,10 +646,11 @@ struct NodeDecorations: OptionSet {
         let style = node.style
         let props = node.props
 
-        if (style?.bgColor ?? 0) != 0 || props.getColor("dark_bg_color", default: 0) != 0 || props.has("gradient_stops") {
+        if (style?.bgColor ?? 0) != 0 || props.getColor("dark_bg_color", default: 0) != 0 || props.has("gradient_stops")
+            || props.has("bg_sv") {
             insert(.fill)
         }
-        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") {
+        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv") {
             insert(.clip)
         }
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
@@ -643,13 +672,9 @@ struct NodeDecorations: OptionSet {
         }
 
         let animates = props.getFloat("animate-duration", default: 0) > 0 || props.getBool("animate-loop")
-        let bound = ["translate-x", "translate-y", "scale", "rotate", "opacity"].contains {
-            !props.getString("\($0)_sv", default: "").isEmpty
+        let transformed = NodeAnimationModifier.transforms.contains {
+            props.has($0.binding) || props.getFloat($0.prop, default: $0.identity) != $0.identity
         }
-        let transformed = props.getFloat("translate-x", default: 0) != 0
-            || props.getFloat("translate-y", default: 0) != 0
-            || props.getFloat("scale", default: 1) != 1
-            || props.getFloat("rotate", default: 0) != 0
 
         // NodeStyleModifier leaves opacity to NodeAnimationModifier when the
         // node animates or binds it.
@@ -657,7 +682,7 @@ struct NodeDecorations: OptionSet {
            (style?.opacity ?? 1) != 1 || props.getFloat("dark_opacity") > 0 {
             insert(.opacity)
         }
-        if animates || bound || transformed {
+        if animates || transformed || props.has("opacity_sv") {
             insert(.animation)
         }
 

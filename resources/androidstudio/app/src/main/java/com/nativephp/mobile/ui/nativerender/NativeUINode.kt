@@ -339,6 +339,12 @@ data class NativeUINode(
      */
     @Transient val hasResponsiveChildren: Boolean = children.any { it.variants.isNotEmpty() }
 
+    /**
+     * When the node was added, if it has an `enter`. Set before the tree is
+     * shown (see [NodeArrival.mark]).
+     */
+    @Transient internal var arrival: NodeArrival? = null
+
     // Main-thread cache of resolved() results keyed by which variant won for
     // this node and for each responsive child, so node identity stays stable
     // across recompositions between resizes.
@@ -382,6 +388,7 @@ data class NativeUINode(
             id, type, v?.layout ?: layout, v?.style ?: style, v?.props ?: props,
             onPress, onLongPress, resolvedChildren
         )
+        node.arrival = arrival
         resolvedCache[cacheKey] = node
         return node
     }

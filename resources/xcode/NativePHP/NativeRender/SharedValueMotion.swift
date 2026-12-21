@@ -7,33 +7,37 @@ import Foundation
 /// step, so a motion looks the same on both.
 struct SharedValueMotion: Equatable {
     enum Step: Equatable {
-        /// Seconds, and the control points of a cubic-bezier.
-        case timing(to: Double, duration: Double, curve: [Double])
+        /// Seconds.
+        case timing(to: Double, duration: Double, easing: SharedValueEasing)
         /// Without a velocity it carries on at the speed the value has.
         case spring(to: Double, stiffness: Double, damping: Double, mass: Double, velocity: Double?)
+        /// Slows down from a speed, by default the one the value has. `rate`
+        /// is how much of it goes per second, as the exponent of e.
+        case decay(velocity: Double?, rate: Double, min: Double?, max: Double?)
         case wait(duration: Double)
 
+        /// nil for a step that isn't given where to end.
         var target: Double? {
             switch self {
             case .timing(let to, _, _), .spring(let to, _, _, _, _): return to
-            case .wait: return nil
+            case .decay, .wait: return nil
             }
         }
 
         var takesTime: Bool {
             switch self {
             case .timing(_, let duration, _), .wait(let duration): return duration > 0
-            case .spring: return true
+            case .spring, .decay: return true
             }
         }
 
         func heading(for target: Double) -> Step {
             switch self {
-            case .timing(_, let duration, let curve):
-                return .timing(to: target, duration: duration, curve: curve)
+            case .timing(_, let duration, let easing):
+                return .timing(to: target, duration: duration, easing: easing)
             case .spring(_, let stiffness, let damping, let mass, let velocity):
                 return .spring(to: target, stiffness: stiffness, damping: damping, mass: mass, velocity: velocity)
-            case .wait:
+            case .decay, .wait:
                 return self
             }
         }
@@ -66,17 +70,29 @@ struct SharedValueMotion: Equatable {
         let wait = Self.number(parameters["wait"]) ?? 0
         guard wait >= 0 else { return nil }
 
+        // Nothing says where a decay began, so it can't play back to there.
+        let reverse = parameters["reverse"] as? Bool ?? false
+        guard !reverse || !steps.contains(where: { if case .decay = $0 { true } else { false } }) else { return nil }
+
         self.steps = steps
         self.times = times == 0 ? nil : times
-        self.reverse = parameters["reverse"] as? Bool ?? false
+        self.reverse = reverse
         self.wait = wait / 1000
     }
 
     /// Where Reduce Motion puts a value that starts at `start`: where the
     /// motion ends, or where it is for one that never does.
-    func restingPoint(from start: Double) -> Double {
+    func restingPoint(from start: Double, velocity: Double = 0) -> Double {
         guard let times, !(reverse && times % 2 == 0) else { return start }
-        return steps.last(where: { $0.target != nil })?.target ?? start
+        var point = start
+        for (index, step) in steps.enumerated() {
+            if case .decay(let own, let rate, let min, let max) = step {
+                point = Decay.end(from: point, velocity: own ?? (index == 0 && wait == 0 ? velocity : 0), rate: rate, min: min, max: max)
+            } else {
+                point = step.target ?? point
+            }
+        }
+        return point
     }
 
     static func number(_ value: Any?) -> Double? {
@@ -88,17 +104,20 @@ struct SharedValueMotion: Equatable {
         switch raw["kind"] as? String {
         case "timing":
             guard let to = number(raw["to"]), let ms = number(raw["ms"]), ms >= 0,
-                  let points = raw["curve"] as? [Any] else { return nil }
-            let curve = points.compactMap(number)
-            guard curve.count == 4, points.count == 4,
-                  (0...1).contains(curve[0]), (0...1).contains(curve[2]) else { return nil }
-            return .timing(to: to, duration: ms / 1000, curve: curve)
+                  let easing = SharedValueEasing(raw) else { return nil }
+            return .timing(to: to, duration: ms / 1000, easing: easing)
         case "spring":
             guard let to = number(raw["to"]),
                   let stiffness = number(raw["stiffness"]), stiffness > 0,
                   let damping = number(raw["damping"]), damping > 0,
                   let mass = number(raw["mass"]), mass > 0 else { return nil }
             return .spring(to: to, stiffness: stiffness, damping: damping, mass: mass, velocity: number(raw["velocity"]))
+        case "decay":
+            guard let deceleration = number(raw["deceleration"]), deceleration > 0, deceleration < 1 else { return nil }
+            let min = number(raw["min"])
+            let max = number(raw["max"])
+            if let min, let max, min > max { return nil }
+            return .decay(velocity: number(raw["velocity"]), rate: -1000 * log(deceleration), min: min, max: max)
         case "wait":
             guard let ms = number(raw["ms"]), ms >= 0 else { return nil }
             return .wait(duration: ms / 1000)
@@ -186,16 +205,16 @@ struct SharedValueRun {
             velocity = 0
             return elapsed >= duration ? elapsed - duration : nil
 
-        case .timing(let to, let duration, let curve):
+        case .timing(let to, let duration, let easing):
             let distance = to - stepStart
             guard elapsed < duration else {
                 value = to
-                velocity = duration > 0 ? distance * CubicBezier.slope(curve, at: 1) / duration : 0
+                velocity = duration > 0 ? distance * easing.slope(at: 1) / duration : 0
                 return elapsed - duration
             }
             let progress = elapsed / duration
-            value = stepStart + distance * CubicBezier.value(curve, at: progress)
-            velocity = distance * CubicBezier.slope(curve, at: progress) / duration
+            value = stepStart + distance * easing.value(at: progress)
+            velocity = distance * easing.slope(at: progress) / duration
             return nil
 
         case .spring(let to, let stiffness, let damping, let mass, let velocity):
@@ -210,6 +229,21 @@ struct SharedValueRun {
                 return nil
             }
             value = to
+            self.velocity = 0
+            return 0
+
+        case .decay(let velocity, let rate, let min, let max):
+            let v0 = velocity ?? stepVelocity
+            let left = exp(-rate * elapsed)
+            let position = stepStart + v0 / rate * (1 - left)
+            let bounded = Decay.clamp(position, min: min, max: max)
+            // Done at a limit, or a thousandth from where it is going.
+            guard v0 == 0 || left <= 0.001 || bounded != position else {
+                value = position
+                self.velocity = v0 * left
+                return nil
+            }
+            value = bounded != position ? bounded : Decay.end(from: stepStart, velocity: v0, rate: rate, min: min, max: max)
             self.velocity = 0
             return 0
         }
@@ -281,21 +315,109 @@ private enum Spring {
     }
 }
 
+private enum Decay {
+    static func end(from start: Double, velocity: Double, rate: Double, min: Double?, max: Double?) -> Double {
+        clamp(start + velocity / rate, min: min, max: max)
+    }
+
+    static func clamp(_ value: Double, min low: Double?, max high: Double?) -> Double {
+        max(low ?? -.infinity, min(high ?? .infinity, value))
+    }
+}
+
+/// How a timing gets from start to end.
+enum SharedValueEasing: Equatable {
+    /// The control points of a cubic-bezier.
+    case bezier([Double])
+    /// The curve's values at even distances, first to last. With `hold` it
+    /// jumps from one to the next instead of moving between them.
+    case table([Double], hold: Bool)
+
+    static let maxEntries = 512
+
+    init?(_ raw: [String: Any]) {
+        let key = raw["table"] == nil ? "curve" : "table"
+        guard let points = raw[key] as? [Any], points.count <= Self.maxEntries else { return nil }
+        let numbers = points.compactMap(SharedValueMotion.number)
+        guard numbers.count == points.count else { return nil }
+
+        if key == "table" {
+            let hold = raw["hold"] as? Bool ?? false
+            guard numbers.count >= (hold ? 1 : 2) else { return nil }
+            self = .table(numbers, hold: hold)
+        } else {
+            guard numbers.count == 4, (0...1).contains(numbers[0]), (0...1).contains(numbers[2]) else { return nil }
+            self = .bezier(numbers)
+        }
+    }
+
+    /// `x` runs from 0 to 1.
+    func value(at x: Double) -> Double {
+        switch self {
+        case .bezier(let curve):
+            return CubicBezier.value(curve, at: x)
+        case .table(let table, hold: true):
+            return x >= 1 ? 1 : table[max(0, Int(x * Double(table.count)))]
+        case .table(let table, hold: false):
+            let place = min(max(x, 0), 1) * Double(table.count - 1)
+            let index = min(Int(place), table.count - 2)
+            return table[index] + (place - Double(index)) * (table[index + 1] - table[index])
+        }
+    }
+
+    /// How fast `value` changes at `x`, as a fraction of the whole way per
+    /// whole duration. One that jumps has no speed to carry on with.
+    func slope(at x: Double) -> Double {
+        if case .table(_, hold: true) = self { return 0 }
+        let step = 0.001
+        let low = max(0, x - step)
+        let high = min(1, low + step)
+        return (value(at: high) - value(at: low)) / (high - low)
+    }
+}
+
+/// How fast something other than a motion, such as a finger, is moving a
+/// value, from its writes.
+struct SharedValueSpeed {
+    /// Seconds without a write after which the value counts as still. Long
+    /// enough for PHP to answer a finger that lifted.
+    private static let memory = 0.12
+
+    private var value: Double
+    private var time: Double
+    private var speed: Double = 0
+
+    init(_ value: Double, at time: Double) {
+        self.value = value
+        self.time = time
+    }
+
+    mutating func moved(to value: Double, at time: Double) {
+        let passed = time - self.time
+        // A second write in the same instant, as when a finger lifts, says
+        // nothing about the speed.
+        guard passed >= 0.002 else {
+            self.value = value
+            return
+        }
+        let latest = passed > Self.memory ? 0 : (value - self.value) / passed
+        speed = passed > Self.memory ? 0 : speed == 0 ? latest : speed * 0.4 + latest * 0.6
+        self.value = value
+        self.time = time
+    }
+
+    /// Units per second.
+    func current(at time: Double) -> Double {
+        time - self.time > Self.memory ? 0 : speed
+    }
+}
+
 /// CSS `cubic-bezier()`: `curve` is x1, y1, x2, y2.
 private enum CubicBezier {
     static func value(_ curve: [Double], at x: Double) -> Double {
         if x <= 0 { return 0 }
         if x >= 1 { return 1 }
         return point(curve[1], curve[3], solve(curve, x))
-    }
-
-    /// How fast `value` changes at `x`, as a fraction of the whole way per
-    /// whole duration.
-    static func slope(_ curve: [Double], at x: Double) -> Double {
-        let step = 0.001
-        let low = max(0, x - step)
-        let high = min(1, low + step)
-        return (value(curve, at: high) - value(curve, at: low)) / (high - low)
     }
 
     /// x only ever rises along the curve, so halving always finds it.

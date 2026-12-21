@@ -11,6 +11,10 @@ struct SharedValueMotionTests {
         ["kind": "spring", "to": to, "stiffness": 200.0, "damping": damping, "mass": 1.0]
     }
 
+    private func decay(_ extra: [String: Any]) -> [String: Any] {
+        ["kind": "decay", "deceleration": 0.998].merging(extra) { $1 }
+    }
+
     private func wait(_ ms: Double) -> [String: Any] {
         ["kind": "wait", "ms": ms]
     }
@@ -78,6 +82,55 @@ struct SharedValueMotionTests {
         #expect(parse([timing(1, 10)], times: 0)?.restingPoint(from: 3) == 3)
     }
 
+    @Test func playsATableOfTheCurve() throws {
+        let step: [String: Any] = ["kind": "timing", "to": 100, "ms": 400, "table": [0, 1.5, 1]]
+        #expect(try values(parse([step]), every: 0.1, count: 4) == [75, 150, 125, 100])
+    }
+
+    @Test func holdsTheStepsOfATable() throws {
+        let step: [String: Any] = ["kind": "timing", "to": 100, "ms": 400, "table": [0, 0.5], "hold": true]
+        #expect(try values(parse([step]), every: 0.1, count: 4) == [0, 50, 50, 100])
+    }
+
+    @Test func decaysToAStop() throws {
+        let motion = parse([decay(["velocity": 1000])])
+        #expect(try values(motion, every: 0.5, count: 3) == [315.93, 432.04, 474.71])
+
+        var run = SharedValueRun(try #require(motion), from: 0)
+        let early = run.advance(by: 3)
+        #expect(!early)
+        let ended = run.advance(by: 1)
+        #expect(ended)
+        #expect(abs(run.value - 499.4998) < 0.001)
+        #expect(motion?.restingPoint(from: 0) == run.value)
+    }
+
+    @Test func decayStopsAtItsLimit() throws {
+        var run = SharedValueRun(try #require(parse([decay(["max": 300])])), from: 0, velocity: 1000)
+        let early = run.advance(by: 0.4)
+        #expect(!early)
+        let ended = run.advance(by: 0.2)
+        #expect(ended)
+        #expect(run.value == 300)
+        #expect(run.velocity == 0)
+    }
+
+    @Test func aValueAtRestHasNothingToDecay() throws {
+        var run = SharedValueRun(try #require(parse([decay([:])])), from: 7)
+        let ended = run.advance(by: 0)
+        #expect(ended)
+        #expect(run.value == 7)
+    }
+
+    @Test func knowsHowFastAFingerMovesAValue() {
+        var speed = SharedValueSpeed(0, at: 10)
+        for frame in 1...5 { speed.moved(to: Double(frame) * 10, at: 10 + Double(frame) * 0.01) }
+        speed.moved(to: 50, at: 10.0505)
+
+        #expect(abs(speed.current(at: 10.08) - 1000) < 0.001)
+        #expect(speed.current(at: 10.3) == 0)
+    }
+
     @Test func refusesWhatPhpWouldNotSend() {
         #expect(SharedValueMotion(parameters: [:]) == nil)
         #expect(parse([]) == nil)
@@ -87,5 +140,10 @@ struct SharedValueMotionTests {
         #expect(parse([timing(1, 5, [0, 0, 1])]) == nil)
         #expect(parse([spring(1, damping: 0)]) == nil)
         #expect(parse(Array(repeating: timing(1, 5), count: 65)) == nil)
+        #expect(parse([["kind": "timing", "to": 1, "ms": 5, "table": [1]]]) == nil)
+        #expect(parse([["kind": "timing", "to": 1, "ms": 5, "table": Array(repeating: 0, count: 513)]]) == nil)
+        #expect(parse([decay(["deceleration": 1])]) == nil)
+        #expect(parse([decay(["min": 2, "max": 1])]) == nil)
+        #expect(parse([decay([:])], times: 2, reverse: true) == nil)
     }
 }

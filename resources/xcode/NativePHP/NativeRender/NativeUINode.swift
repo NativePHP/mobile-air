@@ -196,6 +196,10 @@ final class NativeUINode: Identifiable, Equatable {
     /// keeps that a single branch for the common variant-free subtree.
     let hasResponsiveChildren: Bool
 
+    /// When the node was added, if it has an `enter`. Set before the tree
+    /// is shown (see `NodeArrival.mark`).
+    var arrival: NodeArrival?
+
     /// Main-thread cache of `resolved(forWidth:)` results, keyed by which
     /// variant won for this node and for each responsive child. Keeps node
     /// identity stable across body evaluations so `NodeView.==` (identity)

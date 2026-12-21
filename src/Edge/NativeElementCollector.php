@@ -2,6 +2,7 @@
 
 namespace Native\Mobile\Edge;
 
+use InvalidArgumentException;
 use Native\Mobile\Edge\Elements\Column;
 use Native\Mobile\Edge\Elements\Refreshable;
 use Native\Mobile\Edge\Elements\Row;
@@ -89,6 +90,27 @@ class NativeElementCollector
         'contentTransition', 'textOutline',
         // Image
         'tintColor',
+    ];
+
+    /** What `enter` and `exit` take. Keep in step with `NodePresence` in Swift and Kotlin. */
+    protected const PRESENCE_EFFECTS = [
+        'fade', 'fade-up', 'fade-down', 'fade-left', 'fade-right',
+        'slide-up', 'slide-down', 'slide-left', 'slide-right',
+        'zoom', 'bounce',
+    ];
+
+    /**
+     * Attributes that take a `SharedValue` or a `SharedColor` in place of a
+     * number or a colour, with their name on the wire. The transforms and
+     * opacity aren't here: buildAnimationProps() reads those itself.
+     */
+    protected const BOUND_ATTRIBUTES = [
+        'width' => ['width', SharedValue::class],
+        'height' => ['height', SharedValue::class],
+        'borderRadius' => ['border-radius', SharedValue::class],
+        'bg' => ['bg', SharedColor::class],
+        'color' => ['color', SharedColor::class],
+        'borderColor' => ['border-color', SharedColor::class],
     ];
 
     /**
@@ -558,7 +580,7 @@ class NativeElementCollector
      */
     public static function resolveAttributes(array $attrs): array
     {
-        $attrs = static::normalizeAttributeNames($attrs);
+        $attrs = static::bindValues(static::normalizeAttributeNames($attrs));
 
         if (! isset($attrs['class'])) {
             return $attrs;
@@ -579,6 +601,37 @@ class NativeElementCollector
         }
 
         return array_merge($classAttrs, $attrs);
+    }
+
+    /**
+     * Put the current number or colour in the place of each bound attribute,
+     * so everything that reads it carries on as if it was written out, and
+     * keep the binding itself for buildAnimationProps().
+     */
+    protected static function bindValues(array $attrs): array
+    {
+        foreach (self::BOUND_ATTRIBUTES as $attribute => [$wire, $class]) {
+            $value = $attrs[$attribute] ?? null;
+
+            if (! $value instanceof SharedValue && ! $value instanceof SharedColor) {
+                continue;
+            }
+
+            if (! $value instanceof $class) {
+                throw new InvalidArgumentException($class === SharedColor::class
+                    ? "`{$wire}` takes a colour. Make one from the value with interpolateColors()."
+                    : "`{$wire}` takes a number, not a colour.");
+            }
+
+            // A size of 0 means no size was set to both renderers, which
+            // would lay the element out at its content's size.
+            $attrs[$attribute] = in_array($attribute, ['width', 'height'], true)
+                ? max(0.01, $value->value())
+                : $value->value();
+            $attrs['_bound'][$wire.'_sv'] = (string) $value;
+        }
+
+        return $attrs;
     }
 
     public static function openStreaming(string $type, array $attrs): void
@@ -1007,11 +1060,16 @@ class NativeElementCollector
      *   - `animate-easing`   (string: linear / ease-in / ease-out / ease-in-out)
      *   - `translate-x` / `translate-y` (points, offset from layout position)
      *   - `scale`            (uniform scale factor, 1.0 = identity)
+     *   - `scale-x` / `scale-y` (on one axis, on top of `scale`)
      *   - `rotate`           (degrees)
+     *   - `rotate-x` / `rotate-y` (degrees around that axis, with depth: at a
+     *     positive angle the top, or the right side, turns away)
+     *   - `scroll-x` / `scroll-y` (a `SharedValue` that follows the scroll
+     *     position of a scroll view, list or grid)
      */
     public static function buildAnimationProps(array $attrs): array
     {
-        $props = [];
+        $props = ($attrs['_bound'] ?? []) + static::buildPresenceProps($attrs);
 
         if (isset($attrs['animate-duration'])) {
             $props['animate-duration'] = (float) $attrs['animate-duration'];
@@ -1034,21 +1092,22 @@ class NativeElementCollector
         // SharedValue, write both the initial value (for static
         // fallback) AND a companion `{key}_sv` string that the native
         // renderer parses to subscribe to live updates.
-        if (isset($attrs['translate-x'])
-            || isset($attrs['translate-y'])
-            || isset($attrs['scale'])
-            || isset($attrs['rotate'])) {
-            foreach (['translate-x', 'translate-y', 'scale', 'rotate'] as $key) {
-                if (! isset($attrs[$key])) {
-                    continue;
-                }
-                $value = $attrs[$key];
-                if ($value instanceof SharedValue) {
-                    $props[$key] = $value->value();         // initial / current snapshot
-                    $props[$key.'_sv'] = (string) $value;   // wire-encoded binding
-                } else {
-                    $props[$key] = (float) $value;
-                }
+        // What a scrolling element writes its position to.
+        foreach (['scroll-x' => 'scroll_x', 'scroll-y' => 'scroll_y'] as $key => $prop) {
+            if (($attrs[$key] ?? null) instanceof SharedValue) {
+                $props[$prop] = $attrs[$key]->drivenId($key);
+            }
+        }
+        foreach (['translate-x', 'translate-y', 'scale', 'scale-x', 'scale-y', 'rotate', 'rotate-x', 'rotate-y'] as $key) {
+            if (! isset($attrs[$key])) {
+                continue;
+            }
+            $value = $attrs[$key];
+            if ($value instanceof SharedValue) {
+                $props[$key] = $value->value();         // initial / current snapshot
+                $props[$key.'_sv'] = (string) $value;   // wire-encoded binding
+            } else {
+                $props[$key] = (float) $value;
             }
         }
 
@@ -1075,6 +1134,46 @@ class NativeElementCollector
         }
         if (isset($attrs['press-translate-y'])) {
             $props['press-translate-y'] = (float) $attrs['press-translate-y'];
+        }
+
+        return $props;
+    }
+
+    /**
+     * `enter` and `exit`: how an element comes in when it is added, on a new
+     * screen too, and goes out when it is removed from its container.
+     *
+     *     <native:column enter="fade-up" exit="slide-left" :native:key="$id">
+     *
+     * `fade-*` moves a little while it fades, `slide-*` moves by the
+     * element's own size; both name the way it moves. `enter-duration`,
+     * `enter-delay` and `exit-duration` are in milliseconds, and `stagger`
+     * on the container is how much later each of its children comes in than
+     * the one before. Other elements jump to their new places unless the
+     * container has `animate-layout`.
+     */
+    public static function buildPresenceProps(array $attrs): array
+    {
+        $props = [];
+
+        foreach (['enter', 'exit'] as $key) {
+            $effect = $attrs[$key] ?? null;
+
+            if ($effect === null || $effect === '' || $effect === false || $effect === 'none') {
+                continue;
+            }
+
+            if (! in_array($effect, self::PRESENCE_EFFECTS, true)) {
+                throw new InvalidArgumentException("Unknown {$key} effect [".(is_string($effect) ? $effect : get_debug_type($effect)).']. Use one of: '.implode(', ', self::PRESENCE_EFFECTS).'.');
+            }
+
+            $props[$key] = $effect;
+        }
+
+        foreach (['enter-duration', 'enter-delay', 'exit-duration', 'stagger'] as $key) {
+            if (isset($attrs[$key])) {
+                $props[str_replace('-', '_', $key)] = max(0.0, (float) $attrs[$key]);
+            }
         }
 
         return $props;

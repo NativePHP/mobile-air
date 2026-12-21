@@ -9,7 +9,9 @@ import SwiftUI
 ///   - `animate-loop`     (bool — yoyo forever between identity and configured).
 ///   - `translate-x` / `translate-y` (points, or `__sv:` wire ref).
 ///   - `scale`            (uniform; 1.0 = identity, or `__sv:` ref).
+///   - `scale-x` / `scale-y` (one axis, on top of `scale`).
 ///   - `rotate`           (degrees, or `__sv:` ref).
+///   - `rotate-x` / `rotate-y` (degrees, with depth).
 ///
 /// SharedValue bindings (`__sv:` wire refs in companion `{prop}_sv`
 /// keys) take precedence over literal values when present. The
@@ -21,6 +23,13 @@ import SwiftUI
 /// Core Animation render server (off the main thread). Gesture-driven
 /// updates run on the main thread but at native cadence (sub-frame).
 struct NodeAnimationModifier: ViewModifier {
+    /// The transforms and where each leaves the node as it is.
+    static let transforms: [(prop: String, binding: String, identity: Float)] = [
+        ("translate-x", "translate-x_sv", 0), ("translate-y", "translate-y_sv", 0),
+        ("scale", "scale_sv", 1), ("scale-x", "scale-x_sv", 1), ("scale-y", "scale-y_sv", 1),
+        ("rotate", "rotate_sv", 0), ("rotate-x", "rotate-x_sv", 0), ("rotate-y", "rotate-y_sv", 0),
+    ]
+
     let style: NodeStyle?
     let props: GenericProps
 
@@ -30,10 +39,6 @@ struct NodeAnimationModifier: ViewModifier {
     func body(content: Content) -> some View {
         let durationMs = props.getFloat("animate-duration", default: 0)
         let loop = props.getBool("animate-loop")
-        let translateX = resolveTransform("translate-x", literal: CGFloat(props.getFloat("translate-x", default: 0)))
-        let translateY = resolveTransform("translate-y", literal: CGFloat(props.getFloat("translate-y", default: 0)))
-        let scale      = resolveTransform("scale",       literal: CGFloat(props.getFloat("scale",       default: 1)))
-        let rotate     = Double(resolveTransform("rotate", literal: CGFloat(props.getFloat("rotate", default: 0))))
         let opacity: Double = {
             let ref = props.getString("opacity_sv", default: "")
             // Style opacity stays 1.0 when SV-bound (the collector routes
@@ -48,32 +53,28 @@ struct NodeAnimationModifier: ViewModifier {
         }()
 
         let animate = durationMs > 0 || loop
-        let hasTransform = translateX != 0 || translateY != 0
-            || scale != 1 || rotate != 0
-        let hasSharedBinding = bound("translate-x") || bound("translate-y")
-            || bound("scale") || bound("rotate") || bound("opacity")
-
-        // Fast path — nothing animatable, no transform, no binding.
-        guard animate || hasTransform || hasSharedBinding else {
-            return AnyView(content)
-        }
 
         // Loop mode oscillates between identity and configured.
         // Bindings are NOT looped — they ride the shared value directly.
         let useTarget = loop ? loopActive : true
-        let appliedTx     = bound("translate-x") ? translateX : (useTarget ? translateX : 0)
-        let appliedTy     = bound("translate-y") ? translateY : (useTarget ? translateY : 0)
-        let appliedScale  = bound("scale")       ? scale      : (useTarget ? scale      : 1.0)
-        let appliedRotate = bound("rotate")      ? rotate     : (useTarget ? rotate     : 0.0)
-        let appliedOpacity = bound("opacity")    ? opacity    : (useTarget ? opacity    : 1.0)
-
+        func transform(_ prop: String, identity: Float = 0) -> CGFloat {
+            if !useTarget, !bound(prop) { return CGFloat(identity) }
+            return resolveTransform(prop, literal: CGFloat(props.getFloat(prop, default: identity)))
+        }
+        let scale = transform("scale", identity: 1)
         let snapshot = AnimatableSnapshot(
-            opacity: appliedOpacity,
-            translateX: appliedTx,
-            translateY: appliedTy,
-            scale: appliedScale,
-            rotate: appliedRotate
+            opacity: useTarget || bound("opacity") ? opacity : 1,
+            translateX: transform("translate-x"),
+            translateY: transform("translate-y"),
+            scaleX: scale * transform("scale-x", identity: 1),
+            scaleY: scale * transform("scale-y", identity: 1),
+            rotate: Double(transform("rotate")),
+            rotateX: transform("rotate-x"),
+            rotateY: transform("rotate-y")
         )
+        // Only for a node that asks for it: `nodeModifier` builds the layer
+        // from these props alone, so it stays while the angle passes 0.
+        let turnsInDepth = props.has("rotate-x") || props.has("rotate-y")
 
         let effectiveMs = durationMs > 0 ? durationMs : 600
         let baseAnim = animationFor(
@@ -93,10 +94,13 @@ struct NodeAnimationModifier: ViewModifier {
         let applyOpacity = animate || bound("opacity")
 
         let view = content
-            .opacity(applyOpacity ? appliedOpacity : 1.0)
-            .scaleEffect(appliedScale)
-            .rotationEffect(.degrees(appliedRotate))
-            .offset(x: appliedTx, y: appliedTy)
+            .opacity(applyOpacity ? snapshot.opacity : 1.0)
+            .scaleEffect(x: snapshot.scaleX, y: snapshot.scaleY)
+            .rotationEffect(.degrees(snapshot.rotate))
+            .nodeModifier(if: turnsInDepth) {
+                $0.modifier(DepthRotation(x: snapshot.rotateX, y: snapshot.rotateY))
+            }
+            .offset(x: snapshot.translateX, y: snapshot.translateY)
             .animation(animate ? anim : nil, value: snapshot)
             .onAppear {
                 // Start the loop once this node has drawn at identity, so
@@ -111,7 +115,7 @@ struct NodeAnimationModifier: ViewModifier {
                 NextFrame.run { loopActive = true }
             }
 
-        return AnyView(view)
+        return view
     }
 
     /// If a SharedValue binding is present for `prop`, evaluate it
@@ -168,8 +172,36 @@ private struct AnimatableSnapshot: Equatable {
     let opacity: Double
     let translateX: CGFloat
     let translateY: CGFloat
-    let scale: CGFloat
+    let scaleX: CGFloat
+    let scaleY: CGFloat
     let rotate: Double
+    let rotateX: CGFloat
+    let rotateY: CGFloat
+}
+
+/// Turns a view around its horizontal and vertical centre lines, in degrees,
+/// seen from as far away as Compose's camera is (8 inches of 72 points), so
+/// both platforms draw the same depth.
+private struct DepthRotation: GeometryEffect {
+    private static let distance: CGFloat = 576
+
+    var x: CGFloat
+    var y: CGFloat
+
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(x, y) }
+        set { (x, y) = (newValue.first, newValue.second) }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        var turn = CATransform3DIdentity
+        turn.m34 = -1 / Self.distance
+        turn = CATransform3DRotate(turn, x * .pi / 180, 1, 0, 0)
+        turn = CATransform3DRotate(turn, y * .pi / 180, 0, 1, 0)
+        turn = CATransform3DTranslate(turn, -size.width / 2, -size.height / 2, 0)
+        let back = CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
+        return ProjectionTransform(turn).concatenating(ProjectionTransform(back))
+    }
 }
 
 // MARK: - Layout animation

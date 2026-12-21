@@ -97,6 +97,61 @@ class SharedValueMotionTest {
         assertEquals(3.0, parse(timing(1.0, 10), times = 0)!!.restingPoint(3.0), 0.0)
     }
 
+    private fun decay() = JSONObject().put("kind", "decay").put("deceleration", 0.998)
+
+    private fun table(vararg values: Double) =
+        JSONObject().put("kind", "timing").put("to", 100).put("ms", 400).put("table", JSONArray(values.toList()))
+
+    @Test
+    fun playsATableOfTheCurve() {
+        assertValues(listOf(75.0, 150.0, 125.0, 100.0), parse(table(0.0, 1.5, 1.0))!!.valuesEvery(0.1, 4))
+    }
+
+    @Test
+    fun holdsTheStepsOfATable() {
+        assertValues(listOf(0.0, 50.0, 50.0, 100.0), parse(table(0.0, 0.5).put("hold", true))!!.valuesEvery(0.1, 4))
+    }
+
+    @Test
+    fun decaysToAStop() {
+        val motion = parse(decay().put("velocity", 1000))!!
+        assertValues(listOf(315.93, 432.04, 474.71), motion.valuesEvery(0.5, 3))
+
+        val run = SharedValueRun(motion, 0.0)
+        assertFalse(run.advance(3.0))
+        assertTrue(run.advance(1.0))
+        assertEquals(499.4998, run.value, 0.001)
+        assertEquals(run.value, motion.restingPoint(0.0), 0.0)
+    }
+
+    @Test
+    fun decayStopsAtItsLimit() {
+        val run = SharedValueRun(parse(decay().put("max", 300))!!, 0.0, velocity = 1000.0)
+
+        assertFalse(run.advance(0.4))
+        assertTrue(run.advance(0.2))
+        assertEquals(300.0, run.value, 0.0)
+        assertEquals(0.0, run.velocity, 0.0)
+    }
+
+    @Test
+    fun aValueAtRestHasNothingToDecay() {
+        val run = SharedValueRun(parse(decay())!!, 7.0)
+
+        assertTrue(run.advance(0.0))
+        assertEquals(7.0, run.value, 0.0)
+    }
+
+    @Test
+    fun knowsHowFastAFingerMovesAValue() {
+        val speed = SharedValueSpeed(0.0, 10.0)
+        for (frame in 1..5) speed.movedTo(frame * 10.0, 10 + frame * 0.01)
+        speed.movedTo(50.0, 10.0505)
+
+        assertEquals(1000.0, speed.current(10.08), 0.001)
+        assertEquals(0.0, speed.current(10.3), 0.0)
+    }
+
     @Test
     fun refusesWhatPhpWouldNotSend() {
         assertNull(SharedValueMotion.parse(emptyMap()))
@@ -107,5 +162,10 @@ class SharedValueMotionTest {
         assertNull(parse(timing(1.0, 5, 0.0, 0.0, 1.0)))
         assertNull(parse(spring(1.0).put("damping", 0)))
         assertNull(parse(*Array(65) { timing(1.0, 5) }))
+        assertNull(parse(table(1.0)))
+        assertNull(parse(table(*DoubleArray(513))))
+        assertNull(parse(decay().put("deceleration", 1)))
+        assertNull(parse(decay().put("min", 2).put("max", 1)))
+        assertNull(parse(decay(), times = 2, reverse = true))
     }
 }

@@ -60,7 +60,7 @@ struct NodeStyleModifier: ViewModifier {
             // background and content; the glass below still takes its own
             // shape from the same radii, so tinted glass is unchanged.
             .nodeModifier(if: decorations.contains(.clip)) {
-                $0.modifier(ClipRadiusModifier(radius: radius, radii: radii))
+                $0.modifier(ClipRadiusModifier(radius: radius, radii: radii, alwaysClips: props.has("border-radius_sv")))
             }
             // Liquid Glass material — iOS 26+ real glass, iOS 18-25 falls
             // back to `.regularMaterial`. Applied AFTER background so the
@@ -126,7 +126,7 @@ struct NodeStyleModifier: ViewModifier {
     /// The `.background(_ view:)` overload stops at the safe area, which left
     /// the platform default (black in dark mode) showing in those insets.
     private func backgroundFill(dark: Bool) -> AnyShapeStyle {
-        if let gradient = linearGradient(dark: dark) {
+        if !props.has("bg_sv"), let gradient = linearGradient(dark: dark) {
             AnyShapeStyle(gradient)
         } else {
             AnyShapeStyle(backgroundColor(dark: dark))
@@ -134,6 +134,9 @@ struct NodeStyleModifier: ViewModifier {
     }
 
     private func backgroundColor(dark: Bool) -> Color {
+        if let bound = SharedValueStore.shared.boundColor("bg", in: props, initial: style?.bgColor ?? 0) {
+            return colorFromARGB(bound)
+        }
         let darkBg = dark ? props.getColor("dark_bg_color", default: 0) : 0
         let argb = darkBg != 0 ? darkBg : (style?.bgColor ?? 0)
         return colorFromARGB(argb)
@@ -175,6 +178,9 @@ struct NodeStyleModifier: ViewModifier {
     // MARK: - Corner Radius
 
     private var cornerRadius: CGFloat {
+        if let bound = SharedValueStore.shared.bound("border-radius", in: props, initial: CGFloat(style?.borderRadius ?? 0)) {
+            return max(0, bound)
+        }
         guard let s = style, s.borderRadius > 0 else { return 0 }
         return CGFloat(s.borderRadius)
     }
@@ -213,7 +219,8 @@ struct NodeStyleModifier: ViewModifier {
     private func borderOverlay(dark: Bool, radius: CGFloat) -> some View {
         let width = CGFloat(style?.borderWidth ?? 0)
         let darkBorder = dark ? props.getColor("dark_border_color", default: 0) : 0
-        let argb = darkBorder != 0 ? darkBorder : (style?.borderColor ?? 0)
+        let argb = SharedValueStore.shared.boundColor("border-color", in: props, initial: style?.borderColor ?? 0)
+            ?? (darkBorder != 0 ? darkBorder : (style?.borderColor ?? 0))
         let color = colorFromARGB(argb)
 
         // Both shapes are Insettable, so the border keeps drawing INSIDE the
@@ -345,12 +352,15 @@ private struct ClipRadiusModifier: ViewModifier {
     /// Per-corner radii, when the node used `rounded-<side>-*`. Wins over
     /// `radius`, which PHP has already folded into each corner.
     let radii: RectangleCornerRadii?
+    /// For a radius that moves: coming to 0 must not change the view's
+    /// structure, which would build the content again.
+    let alwaysClips: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
         if let radii {
             content.clipShape(UnevenRoundedRectangle(cornerRadii: radii))
-        } else if radius > 0 {
+        } else if radius > 0 || alwaysClips {
             content.clipShape(RoundedRectangle(cornerRadius: radius))
         } else {
             content
