@@ -9,6 +9,7 @@ import com.nativephp.mobile.bridge.functions.EventFunctions
 import com.nativephp.mobile.bridge.functions.FileFunctions
 import com.nativephp.mobile.bridge.functions.PerfFunctions
 import com.nativephp.mobile.bridge.functions.QueueWorkerFunctions
+import com.nativephp.mobile.bridge.functions.SharedValueFunctions
 import com.nativephp.mobile.bridge.functions.SystemFunctions
 import com.nativephp.mobile.bridge.functions.UIFunctions
 import com.nativephp.mobile.bridge.plugins.registerContextOnlyBridgeFunctions
@@ -96,6 +97,11 @@ private fun registerCoreContextBridgeFunctions(registry: BridgeFunctionRegistry,
     registry.register("System.OpenInBrowser", SystemFunctions.OpenInBrowser(context))
 
     registry.register("UI.SetTransition", UIFunctions.SetTransition())
+
+    // SharedValue.*: motions PHP starts on a SharedValue, played on the main
+    // thread. iOS twin: Bridge/Functions/SharedValueFunctions.swift.
+    registry.register("SharedValue.Animate", SharedValueFunctions.Animate())
+    registry.register("SharedValue.Stop", SharedValueFunctions.Stop())
 
     // Performance tracking
     registry.register("Perf.Enable", PerfFunctions.Enable())

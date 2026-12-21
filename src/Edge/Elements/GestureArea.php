@@ -215,12 +215,12 @@ class GestureArea extends Element
     {
         if (isset($attrs['pan-x']) && $attrs['pan-x'] instanceof SharedValue) {
             $this->panXId = $attrs['pan-x']->id;
-            $this->panXInitial = $attrs['pan-x']->value();
+            $this->panXInitial = $attrs['pan-x']->assignedValue();
         }
 
         if (isset($attrs['pan-y']) && $attrs['pan-y'] instanceof SharedValue) {
             $this->panYId = $attrs['pan-y']->id;
-            $this->panYInitial = $attrs['pan-y']->value();
+            $this->panYInitial = $attrs['pan-y']->assignedValue();
         }
 
         // `zoom` and `pinch` are two names for one binding (see the class
@@ -229,7 +229,7 @@ class GestureArea extends Element
         foreach (['zoom', 'pinch'] as $name) {
             if (($attrs[$name] ?? null) instanceof SharedValue) {
                 $this->pinchId = $attrs[$name]->id;
-                $this->pinchInitial = $attrs[$name]->value();
+                $this->pinchInitial = $attrs[$name]->assignedValue();
 
                 break;
             }

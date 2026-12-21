@@ -13,8 +13,9 @@ import SwiftUI
 ///
 /// SharedValue bindings (`__sv:` wire refs in companion `{prop}_sv`
 /// keys) take precedence over literal values when present. The
-/// modifier observes `SharedValueStore` so per-frame updates from
-/// gestures redraw at 120fps — all on the UI thread.
+/// modifier observes the values it reads from `SharedValueStore`, so
+/// per-frame updates from gestures and PHP's motions redraw only the
+/// nodes bound to them — all on the UI thread.
 ///
 /// Per-frame interpolation for STATE-CHANGE animations runs on iOS's
 /// Core Animation render server (off the main thread). Gesture-driven
@@ -24,7 +25,7 @@ struct NodeAnimationModifier: ViewModifier {
     let props: GenericProps
 
     @State private var loopActive = false
-    @ObservedObject private var store = SharedValueStore.shared
+    private let store = SharedValueStore.shared
 
     func body(content: Content) -> some View {
         let durationMs = props.getFloat("animate-duration", default: 0)
@@ -36,10 +37,11 @@ struct NodeAnimationModifier: ViewModifier {
         let opacity: Double = {
             let ref = props.getString("opacity_sv", default: "")
             // Style opacity stays 1.0 when SV-bound (the collector routes
-            // the binding through the prop bag), so it doubles as the
-            // value shown for a wire-fresh id until the store has one.
-            let literal = CGFloat(style?.opacity ?? 1)
-            if !ref.isEmpty, let v = store.evaluate(ref, initial: literal) {
+            // the binding through the prop bag). PHP's snapshot of the
+            // value comes along, as it does for the transforms.
+            let literal = style?.opacity ?? 1
+            let snapshot = CGFloat(props.getFloat("opacity", default: Float(literal)))
+            if !ref.isEmpty, let v = store.evaluate(ref, initial: snapshot) {
                 return Double(v)
             }
             return Double(literal)

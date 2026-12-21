@@ -21,37 +21,49 @@ import kotlin.math.min
  * when the value changes.
  */
 object SharedValueStore {
-    private val values = mutableMapOf<Int, MutableState<Float>>()
+    /**
+     * Null until something gives the value a number. An entry is made on the
+     * first read, so whoever reads an id before it has a number recomposes
+     * once it gets one.
+     */
+    private val values = mutableMapOf<Int, MutableState<Float?>>()
 
-    fun get(id: Int): MutableState<Float> =
-        values.getOrPut(id) { mutableStateOf(0f) }
+    private fun entry(id: Int): MutableState<Float?> =
+        values.getOrPut(id) { mutableStateOf(null) }
 
+    /** Take the value over: a motion PHP started on it ends. */
     fun set(id: Int, value: Float) {
-        get(id).value = value
+        SharedValueAnimator.stop(id)
+        write(id, value)
     }
 
-    /** Seed an initial value if no entry exists yet. */
+    /** [set] for the animator itself. */
+    internal fun write(id: Int, value: Float) {
+        entry(id).value = value
+    }
+
+    /** Seed an initial value if it has no number yet. */
     fun seed(id: Int, value: Float) {
-        if (!values.containsKey(id)) {
-            values[id] = mutableStateOf(value)
-        }
+        val entry = entry(id)
+        if (entry.value == null) entry.value = value
     }
 
-    fun valueOf(id: Int): Float = get(id).value
+    fun valueOf(id: Int): Float = current(id) ?: 0f
+
+    /** Null for an id nothing has given a number yet. */
+    fun current(id: Int): Float? = entry(id).value
 
     /**
      * Evaluate a wire-encoded reference (`__sv:42|interp:0,200:1,0`)
      * against the current store. Returns null if the string isn't a
      * `__sv:` reference.
      *
-     * `initial` is the value the id materializes with when the store
-     * has no entry yet — callers pass the literal snapshot PHP wrote
-     * alongside the binding, so a wire-fresh id (e.g. right after a
-     * re-render minted a new SharedValue) renders at its initial value
-     * instead of collapsing to 0. Materializing on read (rather than
-     * returning a fallback) is what subscribes the caller: the entry's
-     * `MutableState` must exist for a later gesture write to recompose
-     * this reader.
+     * `initial` is returned as it is while the id has no number yet —
+     * callers pass the literal snapshot PHP wrote alongside the
+     * binding, so a wire-fresh id (e.g. right after a re-render minted a
+     * new SharedValue) renders at its initial value instead of
+     * collapsing to 0. PHP has already run the formula chain on it, so
+     * the chain is not applied a second time.
      *
      * Must be called from @Composable scope — the underlying
      * `mutableStateOf.value` read is what subscribes the caller for
@@ -67,7 +79,7 @@ object SharedValueStore {
         val id = idStr.toIntOrNull() ?: return null
 
         // Read MutableState here — subscribes the calling @Composable.
-        var current: Float = values.getOrPut(id) { mutableStateOf(initial) }.value
+        var current: Float = current(id) ?: return initial
 
         for (step in parts.drop(1)) {
             val seg = step.split(":")
@@ -79,7 +91,7 @@ object SharedValueStore {
                     else {
                         val input = args[0].split(",").mapNotNull { it.toFloatOrNull() }
                         val output = args[1].split(",").mapNotNull { it.toFloatOrNull() }
-                        if (input.size == 2 && output.size == 2) interp(current, input, output)
+                        if (input.size >= 2 && input.size == output.size) interp(current, input, output)
                         else current
                     }
                 }
@@ -100,12 +112,15 @@ object SharedValueStore {
         return current
     }
 
+    /** Any number of stops, which PHP sends in rising order. */
     private fun interp(v: Float, input: List<Float>, output: List<Float>): Float {
-        val (inLow, inHigh) = input[0] to input[1]
-        val (outLow, outHigh) = output[0] to output[1]
-        if (v <= inLow) return outLow
-        if (v >= inHigh) return outHigh
-        val t = (v - inLow) / (inHigh - inLow)
-        return outLow + t * (outHigh - outLow)
+        if (v <= input[0]) return output[0]
+        for (i in 1 until input.size) {
+            if (v <= input[i]) {
+                val t = (v - input[i - 1]) / (input[i] - input[i - 1])
+                return output[i - 1] + t * (output[i] - output[i - 1])
+            }
+        }
+        return output.last()
     }
 }

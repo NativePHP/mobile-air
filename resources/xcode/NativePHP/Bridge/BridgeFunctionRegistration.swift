@@ -40,6 +40,11 @@ func registerBridgeFunctions() {
     // tree publish path, so only SetBackground is implemented here).
     registry.register("UI.SetBackground", function: UIFunctions.SetBackground())
 
+    // SharedValue.*: motions PHP starts on a SharedValue, played on the main
+    // thread. Android twin: bridge/functions/SharedValueFunctions.kt.
+    registry.register("SharedValue.Animate", function: SharedValueFunctions.Animate())
+    registry.register("SharedValue.Stop", function: SharedValueFunctions.Stop())
+
     // Dialog.* — core built-in (migrated from the nativephp/mobile-dialog
     // plugin). Android twin: bridge/functions/DialogFunctions.kt.
     registry.register("Dialog.Alert", function: DialogFunctions.Alert())

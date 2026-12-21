@@ -177,7 +177,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 style != null -> style.opacity
                 else -> 1f
             }
-            val targetOpacity = if (opRef.isNotEmpty()) SharedValueStore.evaluate(opRef, literalOpacity) ?: literalOpacity
+            val targetOpacity = if (opRef.isNotEmpty()) SharedValueStore.evaluate(opRef, node.props.getFloat("opacity", literalOpacity)) ?: literalOpacity
                                 else literalOpacity
             val easingName = node.props.getString("animate-easing", "ease-in-out")
             val isSpring = easingName == "spring"

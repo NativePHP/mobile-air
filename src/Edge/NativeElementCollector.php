@@ -1056,8 +1056,11 @@ class NativeElementCollector
         // SharedValue we route the binding through the prop bag here
         // (and `buildStyleArray` zeroes out style.opacity so it's a
         // no-op there). `NodeAnimationModifier` checks `opacity_sv`
-        // and reads it from the store.
+        // and reads it from the store. The snapshot goes along as for the
+        // transforms, so a value that starts at 0 isn't drawn at full
+        // opacity until something moves it.
         if (isset($attrs['opacity']) && $attrs['opacity'] instanceof SharedValue) {
+            $props['opacity'] = $attrs['opacity']->value();
             $props['opacity_sv'] = (string) $attrs['opacity'];
         }
 

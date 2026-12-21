@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// Per-process registry of numeric values that live on the UI thread
@@ -10,31 +11,66 @@ import SwiftUI
 /// `__sv:{id}` strings (optionally with a formula chain). Readers
 /// parse the string, look up the base value, and apply the formula
 /// to derive the per-frame value.
+///
+/// Each value is observed on its own: a view that reads one in its body
+/// draws again when that one changes, and no other view does. Still an
+/// `ObservableObject`, which never announces anything, so that plugins that
+/// hold it as an `@ObservedObject` keep compiling. Main thread only.
 final class SharedValueStore: ObservableObject {
     static let shared = SharedValueStore()
 
-    /// Backing storage. `@Published` so SwiftUI views observing the
-    /// store re-render on update. Per-frame writes during a drag
-    /// will re-render every subscribed view at the OS framerate.
-    @Published private(set) var values: [Int: CGFloat] = [:]
+    @Observable
+    fileprivate final class Cell {
+        /// nil until something gives the value a number.
+        var value: CGFloat?
+    }
+
+    private var cells: [Int: Cell] = [:]
 
     private init() {}
 
+    /// Every value that has a number. A view that reads this in its body
+    /// observes all of them.
+    var values: [Int: CGFloat] {
+        cells.compactMapValues(\.value)
+    }
+
     func value(for id: Int) -> CGFloat {
-        values[id] ?? 0
+        current(id) ?? 0
     }
 
+    /// nil for an id nothing has given a number yet.
+    func current(_ id: Int) -> CGFloat? {
+        cell(id).value
+    }
+
+    /// Take the value over: a motion PHP started on it ends.
     func set(_ value: CGFloat, for id: Int) {
-        values[id] = value
+        SharedValueAnimator.shared.stop(id)
+        write(value, for: id)
     }
 
-    /// Seed an initial value without firing `objectWillChange` if the
-    /// value already matches (avoids spurious re-renders when the
-    /// renderer mounts after a tree publish).
-    func seed(_ value: CGFloat, for id: Int) {
-        if values[id] != value {
-            values[id] = value
+    /// `set` for the animator itself.
+    func write(_ value: CGFloat, for id: Int) {
+        let cell = cell(id)
+        if cell.value != value {
+            cell.value = value
         }
+    }
+
+    /// Made on the first read, so a view that reads an id before it has a
+    /// number is drawn again once it gets one.
+    private func cell(_ id: Int) -> Cell {
+        if let cell = cells[id] { return cell }
+        let cell = Cell()
+        cells[id] = cell
+        return cell
+    }
+
+    /// Give a value its number when a renderer mounts, without ending a
+    /// motion that PHP started on it first.
+    func seed(_ value: CGFloat, for id: Int) {
+        write(value, for: id)
     }
 
     /// Parse a wire-encoded shared-value reference and evaluate it
@@ -60,7 +96,7 @@ final class SharedValueStore: ObservableObject {
 
         let idStr = String(first.dropFirst(5))  // strip "__sv:"
         guard let id = Int(idStr) else { return nil }
-        guard var v = values[id] else { return initial }
+        guard var v = current(id) else { return initial }
 
         for step in parts.dropFirst() {
             let segments = step.split(separator: ":").map { String($0) }
@@ -72,7 +108,7 @@ final class SharedValueStore: ObservableObject {
                 guard args.count == 2 else { continue }
                 let input = args[0].split(separator: ",").compactMap { Double($0) }
                 let output = args[1].split(separator: ",").compactMap { Double($0) }
-                guard input.count == 2, output.count == 2 else { continue }
+                guard input.count >= 2, input.count == output.count else { continue }
                 v = CGFloat(interp(Double(v), input: input, output: output))
             case "clamp":
                 guard args.count == 1 else { continue }
@@ -93,13 +129,15 @@ final class SharedValueStore: ObservableObject {
         return v
     }
 
+    /// Any number of stops, which PHP sends in rising order.
     private func interp(_ v: Double, input: [Double], output: [Double]) -> Double {
-        let (inLow, inHigh) = (input[0], input[1])
-        let (outLow, outHigh) = (output[0], output[1])
-        if v <= inLow { return outLow }
-        if v >= inHigh { return outHigh }
-        let t = (v - inLow) / (inHigh - inLow)
+        if v <= input[0] { return output[0] }
+        for i in 1..<input.count where v <= input[i] {
+            let t = (v - input[i - 1]) / (input[i] - input[i - 1])
 
-        return outLow + t * (outHigh - outLow)
+            return output[i - 1] + t * (output[i] - output[i - 1])
+        }
+
+        return output[output.count - 1]
     }
 }
