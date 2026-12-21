@@ -169,6 +169,12 @@ object PositionType {
     const val ABSOLUTE = 1
 }
 
+object Overflow {
+    const val VISIBLE = 0
+    const val HIDDEN = 1
+    const val SCROLL = 2
+}
+
 object Display {
     const val FLEX = 0
     const val NONE = 1
@@ -307,11 +313,16 @@ private fun AbsolutePositionedChild(node: NativeUINode, modifier: Modifier) {
         val bottomPx = bottom.dp.roundToPx()
         val stretchW = if (hasLeft && hasRight) (boundsW - leftPx - rightPx).coerceAtLeast(0) else null
         val stretchH = if (hasTop && hasBottom) (boundsH - topPx - bottomPx).coerceAtLeast(0) else null
+        // A `w-[700]` keeps its size in a smaller container and hangs over the
+        // edge, as in CSS and on iOS. Without a size of its own a child still
+        // measures within the container.
+        val fixedW = if (l?.widthMode == SizeMode.FIXED) l.width.dp.roundToPx() else 0
+        val fixedH = if (l?.heightMode == SizeMode.FIXED) l.height.dp.roundToPx() else 0
         val childConstraints = Constraints(
             minWidth = stretchW ?: 0,
-            maxWidth = stretchW ?: boundsW,
+            maxWidth = stretchW ?: max(boundsW, fixedW),
             minHeight = stretchH ?: 0,
-            maxHeight = stretchH ?: boundsH
+            maxHeight = stretchH ?: max(boundsH, fixedH)
         )
         // A NodeView normally emits exactly one measurable, but a renderer
         // can legitimately emit none (display:none) — don't assume.

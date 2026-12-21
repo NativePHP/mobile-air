@@ -116,15 +116,9 @@ final class SharedValueStore: ObservableObject {
         return current(id).map { Double($0) }
     }
 
-    /// Parsed references, as each is worked out on every frame. Emptied when
-    /// full: values made in `render()` bring new ids with every publish.
-    private var formulas: [String: SharedValueFormula] = [:]
+    private var formulas = SharedValueFormulaCache()
 
     private func formula(_ ref: String) -> SharedValueFormula? {
-        if let formula = formulas[ref] { return formula }
-        guard let formula = SharedValueFormula(ref) else { return nil }
-        if formulas.count >= 512 { formulas.removeAll(keepingCapacity: true) }
-        formulas[ref] = formula
-        return formula
+        formulas.formula(ref)
     }
 }

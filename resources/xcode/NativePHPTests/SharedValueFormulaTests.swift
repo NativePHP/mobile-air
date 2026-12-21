@@ -77,4 +77,21 @@ struct SharedValueFormulaTests {
         #expect(value("__sv:1|interp:1:2|add:nan", [1: 1]) == 1)
         #expect(value("__sv:1|mul:1e300|mul:1e300", [1: 1]) == nil)
     }
+
+    @Test func parsesEachReferenceOnceHoweverManyMoveTogether() {
+        var cache = SharedValueFormulaCache(limit: 100)
+        for _ in 0..<60 {
+            for id in 1...100 { _ = cache.formula("__sv:\(id)|mul:2") }
+        }
+        #expect(cache.parsed == 100)
+    }
+
+    @Test func letsGoOfReferencesNobodyAsksForAnymore() {
+        var cache = SharedValueFormulaCache(limit: 10)
+        _ = cache.formula("__sv:1")
+        for id in 2...40 { _ = cache.formula("__sv:\(id)") }
+        _ = cache.formula("__sv:1")
+        #expect(cache.parsed == 41)
+        #expect(cache.formula("12") == nil)
+    }
 }

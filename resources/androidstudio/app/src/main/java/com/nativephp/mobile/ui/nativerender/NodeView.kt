@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -40,6 +41,52 @@ private val BOUND_TRANSFORMS = listOf(
     "scale_sv", "scale-x_sv", "scale-y_sv",
     "rotate_sv", "rotate-x_sv", "rotate-y_sv",
 )
+
+/**
+ * The transforms and opacity of a node that follows shared values. The layer
+ * reads them as it's drawn, so a change reaches the screen without composing
+ * or measuring anything.
+ */
+private class BoundTransform(props: GenericProps) {
+    /** A prop's own number, or the value it follows. */
+    private class Followed(props: GenericProps, prop: String, identity: Float) {
+        private val ref = props.getString("${prop}_sv", "")
+        private val literal = props.getFloat(prop, identity)
+        val isBound get() = ref.isNotEmpty()
+
+        fun value(initial: Float = literal): Float =
+            if (ref.isEmpty()) literal else SharedValueStore.evaluate(ref, initial) ?: initial
+
+        fun literalOr(other: Float): Float = if (literal.isNaN()) other else literal
+    }
+
+    private val translateX = Followed(props, "translate-x", 0f)
+    private val translateY = Followed(props, "translate-y", 0f)
+    private val scale = Followed(props, "scale", 1f)
+    private val scaleX = Followed(props, "scale-x", 1f)
+    private val scaleY = Followed(props, "scale-y", 1f)
+    private val rotate = Followed(props, "rotate", 0f)
+    private val rotateX = Followed(props, "rotate-x", 0f)
+    private val rotateY = Followed(props, "rotate-y", 0f)
+    private val opacity = Followed(props, "opacity", Float.NaN)
+
+    fun applyTo(layer: GraphicsLayerScope, literalOpacity: Float) = with(layer) {
+        // dp to pixels, as for the animated layer in NodeView.
+        translationX = translateX.value().dp.toPx()
+        translationY = translateY.value().dp.toPx()
+        val both = scale.value()
+        this.scaleX = both * this@BoundTransform.scaleX.value()
+        this.scaleY = both * this@BoundTransform.scaleY.value()
+        rotationZ = rotate.value()
+        rotationX = rotateX.value()
+        rotationY = rotateY.value()
+        // An opacity that isn't bound is nodeStyle's.
+        if (opacity.isBound) {
+            val initial = opacity.literalOr(literalOpacity)
+            alpha = opacity.value(initial).coerceIn(0f, 1f)
+        }
+    }
+}
 
 /**
  * Recursive composable that renders a NativeUINode and its children.
@@ -142,7 +189,16 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // time) doubles as the number for an id the store hasn't seen yet
         // — fresh from a re-render that minted a new SharedValue — so it
         // renders at its initial value instead of 0.
+        //
+        // A bound node without an animation of its own skips all that: its
+        // layer reads the values (see `BoundTransform`), so one that moves
+        // only draws the node again instead of composing it on every frame.
+        val opacityBound = node.props.has("opacity_sv")
+        val hasSharedBinding = opacityBound || BOUND_TRANSFORMS.any { node.props.has(it) }
+        val boundTransform = if (hasSharedBinding && animateDuration <= 0f && !animateLoop) BoundTransform(node.props) else null
+
         fun transform(prop: String, identity: Float = 0f): Float {
+            if (boundTransform != null) return identity
             val literal = node.props.getFloat(prop, identity)
             return SharedValueStore.bound(prop, node.props, literal) ?: literal
         }
@@ -159,9 +215,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         val hasTransforms = translateX != 0f || translateY != 0f
             || scaleXVal != 1f || scaleYVal != 1f
             || rotateVal != 0f || rotateXVal != 0f || rotateYVal != 0f
-        val opacityBound = node.props.has("opacity_sv")
-        val hasSharedBinding = opacityBound || BOUND_TRANSFORMS.any { node.props.has(it) }
-        val needsAnimLayer = animateDuration > 0f || hasTransforms || animateLoop || hasSharedBinding
+        val needsAnimLayer = animateDuration > 0f || hasTransforms || animateLoop
 
         // Compute animated values upfront so we can build the modifier
         // chain in the correct order below (graphicsLayer must come
@@ -178,14 +232,13 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         var animRotateY = 0f
         var applyAnimAlpha = false
 
+        val darkOpacity = if (isDarkMode) node.props.getFloat("dark_opacity", 0f) else 0f
+        val literalOpacity = when {
+            darkOpacity > 0f -> darkOpacity
+            else -> node.style?.opacity ?: 1f
+        }
+
         if (needsAnimLayer) {
-            val style = node.style
-            val darkOpacity = if (isDarkMode) node.props.getFloat("dark_opacity", 0f) else 0f
-            val literalOpacity = when {
-                darkOpacity > 0f -> darkOpacity
-                style != null -> style.opacity
-                else -> 1f
-            }
             val targetOpacity = SharedValueStore.bound("opacity", node.props, node.props.getFloat("opacity", literalOpacity))
                 ?: literalOpacity
             val easingName = node.props.getString("animate-easing", "ease-in-out")
@@ -293,7 +346,9 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
             modifier = modifier.pressFeedback(interactionSource, pressScale, pressOpacityProp, pressTy)
         }
 
-        if (needsAnimLayer) {
+        if (boundTransform != null) {
+            modifier = modifier.graphicsLayer { boundTransform.applyTo(this, literalOpacity) }
+        } else if (needsAnimLayer) {
             modifier = modifier.graphicsLayer {
                 if (applyAnimAlpha) alpha = animAlpha
                 // PHP-side values are logical/dp units (matching iOS
@@ -324,6 +379,11 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // what is in it along, as on iOS.
         if (node.props.has("width_sv") || node.props.has("height_sv")) {
             modifier = modifier.clipToBounds()
+        }
+        // `overflow-hidden`: what hangs over the node's edges isn't drawn, nor
+        // tapped. Inside nodeStyle, so its shadow still shows.
+        if (node.layout?.overflow == Overflow.HIDDEN) {
+            modifier = modifier.clip(nodeShape(radius, node.props))
         }
         modifier = modifier.nodeGestures(node, interactionSource.takeIf { hasPressFeedback })
 

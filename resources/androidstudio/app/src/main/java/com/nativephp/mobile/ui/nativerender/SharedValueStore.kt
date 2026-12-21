@@ -99,17 +99,7 @@ object SharedValueStore {
         return current(id)?.toDouble()
     }
 
-    /**
-     * Parsed references, as each is worked out on every frame. Emptied when
-     * full: values made in `render()` bring new ids with every publish.
-     */
-    private val formulas = HashMap<String, SharedValueFormula>()
+    private val formulas = SharedValueFormulaCache()
 
-    private fun formula(ref: String): SharedValueFormula? {
-        formulas[ref]?.let { return it }
-        val formula = SharedValueFormula.parse(ref) ?: return null
-        if (formulas.size >= 512) formulas.clear()
-        formulas[ref] = formula
-        return formula
-    }
+    private fun formula(ref: String): SharedValueFormula? = formulas.formula(ref)
 }

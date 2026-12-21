@@ -980,6 +980,9 @@ class NativeElementCollector
         if (isset($attrs['positionType'])) {
             $layout['position_type'] = (int) $attrs['positionType'];
         }
+        if (is_int($attrs['overflow'] ?? null)) {
+            $layout['overflow'] = $attrs['overflow'];
+        }
         if (isset($attrs['positionTop']) || isset($attrs['positionRight'])
             || isset($attrs['positionBottom']) || isset($attrs['positionLeft'])) {
             // [top, right, bottom, left] — same order as Element::insets()
@@ -2358,6 +2361,9 @@ class NativeElementCollector
         }
         if (isset($attrs['positionType'])) {
             $element->positionType((int) $attrs['positionType']);
+        }
+        if (is_int($attrs['overflow'] ?? null)) {
+            $element->overflow($attrs['overflow']);
         }
         if (isset($attrs['positionTop']) || isset($attrs['positionRight'])
             || isset($attrs['positionBottom']) || isset($attrs['positionLeft'])) {

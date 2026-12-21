@@ -1,6 +1,6 @@
 ---
 name: nativephp-mobile
-description: "Builds fully native iOS and Android apps with PHP and Laravel (NativePHP Mobile v4). Activate when working on NativeComponent screens, Route::native routing and navigation, nested child components, native:model binding, #[Computed]/#[Poll]/#[On]/#[Memo]/#[Lazy]/#[Locked] attributes, ValidatesInput validation, chrome and NativeLayout, Native::test() tests, device APIs and plugins, deep links, migrations and seeding, async work, or building and running with native:run."
+description: "Builds fully native iOS and Android apps with PHP and Laravel (NativePHP Mobile v4). Activate when working on NativeComponent screens, Route::native routing and navigation, nested child components, native:model binding, #[Computed]/#[Poll]/#[On]/#[Memo]/#[Lazy]/#[Locked] attributes, ValidatesInput validation, chrome and NativeLayout, SharedValue animations and gestures, Native::test() tests, device APIs and plugins, deep links, migrations and seeding, async work, or building and running with native:run."
 ---
 
 # NativePHP Mobile v4
@@ -260,6 +260,73 @@ Scaffold/NavigationBar), so back gestures, large titles and Liquid Glass / Mater
 - Screens with a top bar or tab bar (inline or from a layout) get safe areas handled. Other screens, including ones
   with only a `fab` or `bottom-bar`, use `safe-area` classes.
 
+## Animations and gestures
+
+A `SharedValue` (`Native\Mobile\Edge\SharedValue`) is a number that lives on the native side and moves on the UI
+thread. Bind it to a gesture, to props, or both; no frame waits for PHP. Make it in `mount()` and keep it on the
+component. One made in `render()` starts over on every render.
+
+```php
+public SharedValue $x;
+public SharedValue $y;
+
+public function mount(): void
+{
+    $this->x = SharedValue::make();
+    $this->y = SharedValue::make();
+}
+
+public function released(float $x, float $y): void
+{
+    $this->x->spring(to: 0);
+    $this->y->spring(to: 0);
+}
+
+public function render(): View
+{
+    return view('native.card', [
+        // Follows the finger, but gives way less and less past 100.
+        'pull' => $this->x->map(fn (float $x) => $x < 100 ? $x : 100 + sqrt($x - 100) * 4),
+        // Fades with the distance from the start, whichever way it goes.
+        'fade' => SharedValue::derive(fn () => max(0.3, 1 - hypot($this->x->value(), $this->y->value()) / 400)),
+    ]);
+}
+```
+
+```blade
+<native:gesture-area :pan-x="$x" :pan-y="$y" @dragEnd="released">
+    <native:column class="p-6 bg-theme-surface" :translate-x="$pull" :translate-y="$y" :opacity="$fade">
+        <native:text>Drag me</native:text>
+    </native:column>
+</native:gesture-area>
+```
+
+- **Props that follow one**: `translate-x`, `translate-y`, `scale`, `scale-x`, `scale-y`, `rotate`, `rotate-x`,
+  `rotate-y`, `opacity`, `width`, `height`, `border-radius`; `bg`, `color` and `border-color` take a colour from
+  `interpolateColors()`.
+- **Ready-made formulas**: `interpolate([0, 200], [1, 0])`, `interpolateColors([0, 200], ['transparent', 'slate-900'])`,
+  `clamp()`, `add()`, `subtract()`, `multiply()`, `divide()`, `min()`, `max()`. They chain, and the last six also take
+  another `SharedValue`.
+- **Your own function**: `$x->map(fn (float $x) => ...)` for one value, `SharedValue::derive(fn () => ...)` for several,
+  read with `->value()`. For a colour, use `$x->map(...)->interpolateColors(...)`.
+- **Motions from PHP**: `timing(to: 200, ms: 300)`, `spring(to: 0)`, `decay()`, `sequence()`, or `animate()` with a
+  `Motion` for delays and repeats. The call returns at once; `finished: fn () => ...` runs when the motion reaches its
+  end, not when something cuts it short. Move the value itself, never a formula made from it.
+- `->value()` in a handler is what PHP last set or animated to, not where a finger has moved it. Take the released
+  position from the arguments of `@dragEnd`.
+
+The function you give `map()` or `derive()` never runs as PHP while a frame is drawn. It is translated once, from its
+source, so it can only do sums:
+
+- It can hold arithmetic, comparisons, `&&` `||` `!`, `?:`, `??`, `match` with a `default`, `if` / `return`, local
+  variables, PHP's common maths functions (`abs`, `min`, `max`, `round`, `sqrt`, `pow`, `sin`, `atan2`, ...), and your
+  own functions and methods made of the same.
+- Loops, strings, collections, models, facades and changes to state throw an `InvalidArgumentException` that names the
+  line. Work those out first and use the result: `$width` or `$this->width` is read once, when `map()` is called, while a
+  `SharedValue` read with `->value()` keeps moving.
+- It must return a number on every path. Numbers are floats, and dividing by 0 gives 0 instead of throwing.
+- Write one function per line. Two on the same line can throw because they can't be told apart.
+
 ## Performance
 
 Every event re-renders the screen's tree in PHP and sends it to the device, so cost grows with the tree.
@@ -424,6 +491,7 @@ web-view screens; build them natively and suggest converting the rest (`nativeph
 - `NATIVEPHP_APP_ID` missing before `native:install`
 - iOS commands on Windows or Linux
 - Several screens held as state in one component
+- `SharedValue::make()` in `render()`, or PHP that isn't sums inside `map()` / `derive()`
 - The loop index as a child component `key`
 - A plugin installed with Composer but never registered
 - The old `mobile-device` / `-dialog` / `-file` / `-system` plugins left installed after upgrading to v4 (remove them

@@ -13,6 +13,8 @@ struct NodeStyleModifier: ViewModifier {
     /// effects when a plugin renderer handles them internally — currently
     /// only `glass`, but easy to extend.
     let nodeType: String
+    /// `overflow-hidden`: cuts the content off at the edges without a radius too.
+    let clipsOverflow: Bool
     /// Which of the layers below the node uses. A layer outside the set
     /// isn't built at all.
     let decorations: NodeDecorations
@@ -60,7 +62,7 @@ struct NodeStyleModifier: ViewModifier {
             // background and content; the glass below still takes its own
             // shape from the same radii, so tinted glass is unchanged.
             .nodeModifier(if: decorations.contains(.clip)) {
-                $0.modifier(ClipRadiusModifier(radius: radius, radii: radii, alwaysClips: props.has("border-radius_sv")))
+                $0.modifier(ClipRadiusModifier(radius: radius, radii: radii, alwaysClips: clipsOverflow || props.has("border-radius_sv")))
             }
             // Liquid Glass material — iOS 26+ real glass, iOS 18-25 falls
             // back to `.regularMaterial`. Applied AFTER background so the

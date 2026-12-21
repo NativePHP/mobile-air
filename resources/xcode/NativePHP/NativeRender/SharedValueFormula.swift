@@ -271,3 +271,37 @@ struct SharedValueFormula {
         Double(string).flatMap { $0.isFinite ? $0 : nil }
     }
 }
+
+/// Parsed references, as each is worked out on every frame.
+///
+/// Values made in `render()` bring new ids with every publish, so old ones have
+/// to go. They do once `limit` others have been asked for since. A screen can
+/// therefore have up to `limit` bound props without any of them being parsed
+/// again while it moves.
+struct SharedValueFormulaCache {
+    private let limit: Int
+    private var recent: [String: SharedValueFormula] = [:]
+    private var earlier: [String: SharedValueFormula] = [:]
+    /// How many references it had to parse.
+    private(set) var parsed = 0
+
+    init(limit: Int = 2048) {
+        self.limit = limit
+    }
+
+    mutating func formula(_ ref: String) -> SharedValueFormula? {
+        if let formula = recent[ref] { return formula }
+
+        let known = earlier[ref]
+        guard let formula = known ?? SharedValueFormula(ref) else { return nil }
+        if known == nil { parsed += 1 }
+
+        if recent.count >= limit {
+            earlier = recent
+            recent.removeAll()
+        }
+        recent[ref] = formula
+
+        return formula
+    }
+}

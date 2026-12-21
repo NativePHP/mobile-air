@@ -634,6 +634,9 @@ struct NodeDecorations: OptionSet {
     /// that keeps state.
     static let stable: NodeDecorations = [.fill, .border, .shadow, .opacity, .hidden]
 
+    /// The layers `NodeTouchModifier` puts on a node.
+    static let touch: NodeDecorations = [.gesture, .pressFeedback, .accessibility]
+
     init(rawValue: UInt32) {
         self.rawValue = rawValue
     }
@@ -650,7 +653,8 @@ struct NodeDecorations: OptionSet {
             || props.has("bg_sv") {
             insert(.fill)
         }
-        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv") {
+        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv")
+            || node.layout?.overflow == Overflow.hidden {
             insert(.clip)
         }
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
@@ -746,7 +750,7 @@ private struct NodeDecorationsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .modifier(NodeStyleModifier(style: node.style, props: node.props, nodeType: node.type, decorations: decorations))
+            .modifier(NodeStyleModifier(style: node.style, props: node.props, nodeType: node.type, clipsOverflow: node.layout?.overflow == Overflow.hidden, decorations: decorations))
             // Opt-in text selection (`select-text` / `select-none`). Applied at
             // the node level so it propagates to descendant Text (SwiftUI's
             // `.textSelection` is inherited) — container-scoped like Android's
@@ -760,9 +764,14 @@ private struct NodeDecorationsModifier: ViewModifier {
                 $0.modifier(NodeContentTransitionModifier(props: node.props))
             }
             // Animation modifier runs AFTER style so it sees the resolved
-            // opacity.
+            // opacity. It puts the touch modifiers on itself, under its
+            // transforms, so a node that moves takes its taps along.
             .nodeModifier(if: decorations.contains(.animation)) {
-                $0.modifier(NodeAnimationModifier(style: node.style, props: node.props))
+                $0.modifier(NodeAnimationModifier(
+                    style: node.style,
+                    props: node.props,
+                    touch: NodeTouchModifier(node: node, decorations: decorations)
+                ))
             }
             // Shared-element morph (`ref`). Sits AFTER style and layout so
             // the frame it reports is the node's final one, padding and
@@ -771,6 +780,42 @@ private struct NodeDecorationsModifier: ViewModifier {
             .nodeModifier(if: decorations.contains(.ref)) {
                 $0.modifier(NodeHeroModifier(props: node.props))
             }
+            .nodeModifier(if: !decorations.contains(.animation) && !decorations.isDisjoint(with: .touch)) {
+                $0.modifier(NodeTouchModifier(node: node, decorations: decorations))
+            }
+            // Test-targeting identity. Same `ref` the morph pairs on, so a
+            // Maestro `id:` selector and a shared element name the same
+            // thing. A node that is one accessibility element is named in
+            // `NodeTouchModifier`, right on that element.
+            .nodeModifier(if: decorations.contains(.ref) && !decorations.contains(.accessibility)) {
+                $0.modifier(NodeIdentityModifier(node: node))
+            }
+            // Hidden (`display: none`) outside everything above, so the
+            // background and border go with the content. FlexContainer never
+            // places a hidden child and SwiftUI centres it at the container's
+            // size, so hiding only the content painted its `bg-*` over its
+            // siblings (`xl:hidden` in a row showed an empty bar).
+            .nodeModifier(if: decorations.contains(.hidden)) {
+                $0.opacity(node.layout?.display == Display.none ? 0 : 1)
+            }
+    }
+}
+
+// MARK: - Touch
+
+/// What a finger or VoiceOver can do with a node: its taps, its press
+/// feedback and the accessibility element that stands for it.
+///
+/// On a node with transforms this goes inside them (see
+/// `NodeAnimationModifier`). SwiftUI moves the drawing of what is in an
+/// `.offset` or `.scaleEffect`, not its layout frame, so a tap area attached
+/// outside them stays where the node was laid out.
+struct NodeTouchModifier: ViewModifier {
+    let node: NativeUINode
+    let decorations: NodeDecorations
+
+    func body(content: Content) -> some View {
+        content
             // Gesture FIRST (inner) — onTapGesture must be attached
             // before any simultaneousGesture wrapper or the tap is
             // starved by SwiftUI's gesture composition.
@@ -788,20 +833,10 @@ private struct NodeDecorationsModifier: ViewModifier {
             .nodeModifier(if: decorations.contains(.accessibility)) {
                 $0.modifier(NodeAccessibilityModifier(node: node))
             }
-            // Test-targeting identity. Same `ref` the morph pairs on, so a
-            // Maestro `id:` selector and a shared element name the same
-            // thing. Outside accessibility, so it names the element that
-            // modifier makes rather than being folded into it.
-            .nodeModifier(if: decorations.contains(.ref)) {
+            // Outside accessibility, so it names the element that modifier
+            // makes rather than being folded into it.
+            .nodeModifier(if: decorations.contains([.accessibility, .ref])) {
                 $0.modifier(NodeIdentityModifier(node: node))
-            }
-            // Hidden (`display: none`) outside everything above, so the
-            // background and border go with the content. FlexContainer never
-            // places a hidden child and SwiftUI centres it at the container's
-            // size, so hiding only the content painted its `bg-*` over its
-            // siblings (`xl:hidden` in a row showed an empty bar).
-            .nodeModifier(if: decorations.contains(.hidden)) {
-                $0.opacity(node.layout?.display == Display.none ? 0 : 1)
             }
     }
 }

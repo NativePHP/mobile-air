@@ -86,4 +86,21 @@ class SharedValueFormulaTest {
         assertEquals(1.0, value("__sv:1|interp:1:2|add:nan", 1 to 1.0)!!, 0.0)
         assertNull(value("__sv:1|mul:1e300|mul:1e300", 1 to 1.0))
     }
+
+    @Test
+    fun parsesEachReferenceOnceHoweverManyMoveTogether() {
+        val cache = SharedValueFormulaCache(limit = 100)
+        repeat(60) { for (id in 1..100) cache.formula("__sv:$id|mul:2") }
+        assertEquals(100, cache.parsed)
+    }
+
+    @Test
+    fun letsGoOfReferencesNobodyAsksForAnymore() {
+        val cache = SharedValueFormulaCache(limit = 10)
+        cache.formula("__sv:1")
+        for (id in 2..40) cache.formula("__sv:$id")
+        cache.formula("__sv:1")
+        assertEquals(41, cache.parsed)
+        assertNull(cache.formula("12"))
+    }
 }

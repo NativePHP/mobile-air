@@ -32,6 +32,7 @@ struct NodeAnimationModifier: ViewModifier {
 
     let style: NodeStyle?
     let props: GenericProps
+    let touch: NodeTouchModifier
 
     @State private var loopActive = false
     private let store = SharedValueStore.shared
@@ -95,6 +96,10 @@ struct NodeAnimationModifier: ViewModifier {
 
         let view = content
             .opacity(applyOpacity ? snapshot.opacity : 1.0)
+            // Inside the transforms, so taps land where the node is drawn.
+            // Outside the opacity, because SwiftUI sends no touches to
+            // something at 0 and a faded-out node still takes them.
+            .modifier(touch)
             .scaleEffect(x: snapshot.scaleX, y: snapshot.scaleY)
             .rotationEffect(.degrees(snapshot.rotate))
             .nodeModifier(if: turnsInDepth) {

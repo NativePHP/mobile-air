@@ -274,3 +274,29 @@ internal class SharedValueFormula private constructor(
         private fun number(string: String): Double? = string.toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 }
+
+/**
+ * Parsed references, as each is worked out on every frame.
+ *
+ * Values made in `render()` bring new ids with every publish, so the one that
+ * went longest without being asked for makes way. A screen can have up to
+ * [limit] bound props without any of them being parsed again while it moves.
+ */
+internal class SharedValueFormulaCache(private val limit: Int = 2048) {
+    private val formulas = object : LinkedHashMap<String, SharedValueFormula>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SharedValueFormula>): Boolean =
+            size > limit
+    }
+
+    /** How many references it had to parse. */
+    var parsed = 0
+        private set
+
+    fun formula(ref: String): SharedValueFormula? {
+        formulas[ref]?.let { return it }
+        val formula = SharedValueFormula.parse(ref) ?: return null
+        parsed++
+        formulas[ref] = formula
+        return formula
+    }
+}
