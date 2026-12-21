@@ -5,6 +5,9 @@ namespace Native\Mobile\Edge;
 use Closure;
 use InvalidArgumentException;
 use LogicException;
+use Native\Mobile\Edge\Functions\Expression;
+use Native\Mobile\Edge\Functions\FunctionCompiler;
+use Native\Mobile\Edge\Functions\Program;
 use WeakReference;
 
 /**
@@ -34,6 +37,11 @@ use WeakReference;
  *
  *     :translate-y="$scroll->add($drag)"
  *     :bg="$scroll->interpolateColors([0, 200], ['transparent', 'slate-900'])"
+ *
+ * Or a function of your own, which runs on the UI thread too (see `map()`
+ * and `derive()` for what it can hold):
+ *
+ *     :translate-x="$drag->map(fn (float $x) => $x < 100 ? $x : 100 + sqrt($x - 100) * 4)"
  *
  * These props take one: `translate-x`, `translate-y`, `scale`, `scale-x`,
  * `scale-y`, `rotate`, `rotate-x`, `rotate-y`, `opacity`, `width`, `height`
@@ -105,9 +113,12 @@ class SharedValue
      *  NOT round-trip through PHP. */
     private float $value;
 
-    /** Formula chain: list of operations applied to the base shared
-     *  value. Empty array == raw binding. */
-    private array $formula;
+    /** The formula, for a value that follows others. Null for one that is
+     *  a value itself. */
+    private ?Expression $expression = null;
+
+    /** The formula as steps, once something has asked for them. */
+    private ?Program $program = null;
 
     /** The last value given to `make()` or `setValue()`. */
     private float $assigned;
@@ -125,12 +136,11 @@ class SharedValue
     /** @var WeakReference<NativeComponent>|null The screen that was showing when the motion started. */
     private ?WeakReference $origin = null;
 
-    private function __construct(float $initial, array $formula = [], ?int $id = null)
+    private function __construct(float $initial, ?int $id = null)
     {
         $this->id = $id ?? self::$nextId++;
         $this->value = $initial;
         $this->assigned = $initial;
-        $this->formula = $formula;
     }
 
     public static function make(float $initial = 0.0): self
@@ -186,7 +196,7 @@ class SharedValue
     {
         $this->assertOwn("`{$by}` can't drive it");
 
-        if (! $formula && $this->formula !== []) {
+        if ($this->expression !== null && (! $formula || count($this->program()->values()) > 1)) {
             throw new LogicException("Bind the SharedValue itself to `{$by}`. One returned by interpolate(), add() or another formula follows it.");
         }
 
@@ -212,12 +222,12 @@ class SharedValue
     }
 
     /**
-     * Without the callback, which can't be serialized. A `#[Memo]` component
-     * compares its state this way.
+     * Without the callback, which can't be serialized, and what is worked out
+     * from the rest. A `#[Memo]` component compares its state this way.
      */
     public function __serialize(): array
     {
-        return array_diff_key(get_object_vars($this), ['finished' => 1, 'token' => 1, 'origin' => 1]);
+        return array_diff_key(get_object_vars($this), ['program' => 1, 'finished' => 1, 'token' => 1, 'origin' => 1]);
     }
 
     /**
@@ -234,7 +244,7 @@ class SharedValue
     {
         [$input, $output] = self::stops('interpolate', $input, array_map(floatval(...), $output));
 
-        return $this->derive(['op' => 'interp', 'in' => $input, 'out' => $output]);
+        return $this->following($this->expression()->interpolate($input, $output));
     }
 
     /**
@@ -279,79 +289,165 @@ class SharedValue
         return [$input, $output];
     }
 
+    /**
+     * Run a function of your own on this value, on every frame it moves:
+     *
+     *     // Follow the finger, but give way less and less past 100.
+     *     $drag->map(fn (float $x) => $x < 100 ? $x : 100 + sqrt($x - 100) * 4)
+     *
+     * PHP never runs while a frame is drawn. The function is translated once,
+     * from its source, to steps that the UI thread goes through, so it can
+     * hold what those can do: numbers, `+ - * / % **`, comparisons, `&& || !`,
+     * `?:`, `match`, `if` and `return`, variables, the maths functions of PHP
+     * (`abs`, `min`, `max`, `round`, `floor`, `sqrt`, `sin`, …) and other
+     * functions and methods made of the same. Anything else throws here,
+     * with the line it's on.
+     *
+     * What it takes from around it, such as `$this->width`, is read once, now.
+     * A SharedValue keeps moving: read one with `->value()`.
+     *
+     * All numbers are floats, dividing by 0 gives 0, and so does a result
+     * that isn't a number.
+     *
+     * @param  Closure(float): (float|int|bool)  $function
+     */
+    public function map(Closure $function): self
+    {
+        return self::worked($function, [$this]);
+    }
+
+    /**
+     * A value worked out from any number of others by a function of your own,
+     * on every frame one of them moves:
+     *
+     *     SharedValue::derive(fn () => hypot($this->x->value(), $this->y->value()))
+     *
+     * See `map()` for what the function can hold.
+     *
+     * @param  Closure(): (float|int|bool)  $function
+     */
+    public static function derive(Closure $function): self
+    {
+        return self::worked($function);
+    }
+
+    /** @param list<self> $values */
+    private static function worked(Closure $function, array $values = []): self
+    {
+        $expression = FunctionCompiler::compile($function, $values);
+
+        // Nothing in it moves right now, as in `$this->open ? $x->value() : 0`.
+        if ($expression->op === 'number') {
+            return self::make($expression->data);
+        }
+
+        return (new Program($expression))->values()[0]->following($expression);
+    }
+
+    /**
+     * What `$function` gives, and what each of `$programs` does, for other
+     * numbers than the values have now. Tells functions apart that are
+     * written on one line.
+     *
+     * @internal
+     *
+     * @param  list<self>  $values
+     * @param  array<string, Program>  $programs
+     * @return array{mixed, array<string, float>}
+     */
+    public static function probe(array $values, float $at, Closure $function, array $programs): array
+    {
+        $now = array_map(fn (self $value) => $value->value, $values);
+
+        try {
+            foreach ($values as $i => $value) {
+                $value->value = $at * ($i + 1);
+            }
+
+            return [$function(), array_map(fn (Program $program) => $program->result(), $programs)];
+        } finally {
+            foreach ($values as $i => $value) {
+                $value->value = $now[$i];
+            }
+        }
+    }
+
     /** Clamp the value into `[min, max]`. */
     public function clamp(float $min, float $max): self
     {
-        return $this->derive(['op' => 'clamp', 'min' => $min, 'max' => $max]);
+        return $this->following($this->expression()->clamp($min, $max));
     }
 
     /** Multiply by a number, or by another value. */
     public function multiply(float|self $by): self
     {
-        return $this->derive(['op' => 'mul', 'by' => $by]);
+        return $this->step('mul', $by);
     }
 
     /** Add a number, or another value. */
     public function add(float|self $offset): self
     {
-        return $this->derive(['op' => 'add', 'by' => $offset]);
+        return $this->step('add', $offset);
     }
 
     /** Subtract a number, or another value. */
     public function subtract(float|self $offset): self
     {
-        return $this->derive(['op' => 'sub', 'by' => $offset]);
+        return $this->step('sub', $offset);
     }
 
     /** Divide by a number, or by another value. While that one is 0, so is the result. */
     public function divide(float|self $by): self
     {
-        return $this->derive(['op' => 'div', 'by' => $by]);
+        return $this->step('div', $by);
     }
 
     /** The lower of the two. */
     public function min(float|self $other): self
     {
-        return $this->derive(['op' => 'min', 'by' => $other]);
+        return $this->step('min', $other);
     }
 
     /** The higher of the two. */
     public function max(float|self $other): self
     {
-        return $this->derive(['op' => 'max', 'by' => $other]);
+        return $this->step('max', $other);
     }
 
-    private function derive(array $step): self
+    private function step(string $op, float|self $by): self
+    {
+        return $this->following(Expression::step($op, $this->expression(), $by instanceof self ? $by->expression() : $by));
+    }
+
+    private function following(Expression $expression): self
     {
         $derived = clone $this;
-        $derived->formula[] = $step;
+        $derived->expression = $expression;
+        $derived->program = null;
 
         return $derived;
     }
 
+    /** @internal */
+    public function expression(): Expression
+    {
+        return $this->expression ?? Expression::value($this);
+    }
+
+    private function program(): Program
+    {
+        return $this->program ??= new Program($this->expression());
+    }
+
+    /**
+     * The value as far as PHP knows it: the initial one, or whatever PHP last
+     * passed to `setValue()` or animated to, with the formula applied.
+     * Gestures move the value natively and never write it back here; a
+     * `@drag-end` handler gets the released position as its own arguments.
+     */
     public function value(): float
     {
-        // Evaluate the formula chain on the PHP-side value: the initial
-        // value, or whatever PHP last passed to setValue(). Gestures move
-        // the value natively and never write it back here; a `@drag-end`
-        // handler gets the released position as its own arguments.
-        $v = $this->value;
-        foreach ($this->formula as $step) {
-            $by = ($step['by'] ?? null) instanceof self ? $step['by']->value() : $step['by'] ?? 0.0;
-            $v = match ($step['op']) {
-                'interp' => self::evalInterp($v, $step['in'], $step['out']),
-                'clamp' => max($step['min'], min($step['max'], $v)),
-                'mul' => $v * $by,
-                'add' => $v + $by,
-                'sub' => $v - $by,
-                'div' => $by == 0 ? 0.0 : $v / $by,
-                'min' => min($v, $by),
-                'max' => max($v, $by),
-                default => $v,
-            };
-        }
-
-        return $v;
+        return $this->expression === null ? $this->value : $this->program()->result();
     }
 
     /**
@@ -368,6 +464,19 @@ class SharedValue
         $this->forgetFinished();
         $this->value = $value;
         $this->assigned = $value;
+
+        // A formula on one value sets that one, as a gesture bound to it does.
+        if ($this->expression !== null) {
+            $values = $this->program()->values();
+
+            if (count($values) > 1) {
+                throw new LogicException('Set the SharedValues this one is worked out from. It follows them.');
+            }
+
+            $values[0]->setValue($value);
+
+            return;
+        }
 
         // Once animated, the native side has its own number for this value
         // and no longer reads the one published with the elements.
@@ -445,7 +554,7 @@ class SharedValue
     {
         $this->assertOwn("PHP can't animate it");
 
-        if ($this->formula !== []) {
+        if ($this->expression !== null) {
             throw new LogicException('Animate the SharedValue itself. One returned by interpolate(), add() or another formula follows it.');
         }
 
@@ -570,61 +679,12 @@ class SharedValue
     }
 
     /**
-     * Wire format: `__sv:{id}` for a raw binding, or
-     * `__sv:{id}|{op}:{args}|{op}:{args}…` for a formula chain.
-     * Designed to fit in a plain string prop slot — no schema changes.
-     *
-     * A formula over several values puts each on a stack, and an op without
-     * an argument takes the top two off it: `$a->add($b->multiply(2))` is
-     * `__sv:1:0|__sv:2:5|mul:2|add`. Each id then carries where the value
-     * starts, for one native has no number for yet.
+     * Wire format: `__sv:{id}` for a value itself, with the steps of the
+     * formula behind it (see `Program`). Designed to fit in a plain string
+     * prop slot — no schema changes.
      */
     public function __toString(): string
     {
-        return $this->wire($this->isCombined());
-    }
-
-    private function isCombined(): bool
-    {
-        return array_filter($this->formula, fn (array $step) => ($step['by'] ?? null) instanceof self) !== [];
-    }
-
-    private function wire(bool $combined): string
-    {
-        $parts = ['__sv:'.$this->id.($combined ? ':'.$this->value : '')];
-        foreach ($this->formula as $step) {
-            if (($step['by'] ?? null) instanceof self) {
-                $parts[] = $step['by']->wire(true);
-                $parts[] = $step['op'];
-
-                continue;
-            }
-
-            $parts[] = match ($step['op']) {
-                'interp' => 'interp:'.implode(',', $step['in']).':'.implode(',', $step['out']),
-                'clamp' => 'clamp:'.$step['min'].','.$step['max'],
-                default => $step['op'].':'.$step['by'],
-            };
-        }
-
-        return implode('|', $parts);
-    }
-
-    /** Keep in step with `SharedValueFormula` in Swift and Kotlin. */
-    private static function evalInterp(float $v, array $input, array $output): float
-    {
-        if ($v <= $input[0]) {
-            return $output[0];
-        }
-
-        for ($i = 1; $i < count($input); $i++) {
-            if ($v <= $input[$i]) {
-                $t = ($v - $input[$i - 1]) / ($input[$i] - $input[$i - 1]);
-
-                return $output[$i - 1] + $t * ($output[$i] - $output[$i - 1]);
-            }
-        }
-
-        return $output[count($output) - 1];
+        return (string) $this->program();
     }
 }

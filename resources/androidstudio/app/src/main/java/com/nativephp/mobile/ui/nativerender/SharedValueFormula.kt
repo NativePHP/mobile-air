@@ -1,8 +1,23 @@
 package com.nativephp.mobile.ui.nativerender
 
+import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.asin
+import kotlin.math.atan
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tan
+import kotlin.math.truncate
 
 /**
  * A `__sv:` reference from PHP, ready to be worked out every frame.
@@ -12,12 +27,16 @@ import kotlin.math.roundToInt
  *   `__sv:1:0|__sv:2:5|mul:2|add`           value 1 + value 2 * 2
  *   `__sv:42|color:0,200:FF000000,00FFFFFF` a colour
  *
- * Each value goes on a stack. A step works on the top one, and one without
- * an argument takes the top two. In a formula over several values each id
- * carries the number it has until native has one for it.
+ * Each value goes on a stack. A step works on the top one, and one that needs
+ * two numbers and carries none takes the top two. In a formula over several
+ * values each id carries the number it has until native has one for it.
+ *
+ * A PHP function given to `map()` or `derive()` arrives as the same kind of
+ * list. It has nothing to jump to or repeat, so it takes as long as it is.
+ * True is 1 and false is 0; anything but 0 counts as true.
  *
  * iOS twin: `NativeRender/SharedValueFormula.swift`. PHP does the same sums
- * in `SharedValue::value()` and `SharedColor::value()`.
+ * in `Functions/Program.php` and `SharedColor::value()`.
  */
 internal class SharedValueFormula private constructor(
     /** Every value it reads. */
@@ -25,14 +44,33 @@ internal class SharedValueFormula private constructor(
     private val tokens: List<Token>,
     /** The last step of a colour, which has no number to go on with. */
     private val colors: Colors?,
+    private val slots: Int,
+    /**
+     * False with a step it doesn't know, from PHP code newer than the shell.
+     * It then has no result, which leaves a prop at PHP's number for it.
+     */
+    private val isKnown: Boolean,
 ) {
     private sealed interface Token {
         class Value(val initial: Double?) : Token
         class Interpolate(val input: List<Double>, val output: List<Double>) : Token
         class Clamp(val low: Double, val high: Double) : Token
 
+        class Number(val number: Double) : Token
+        class One(val step: (Double) -> Double) : Token
+
         /** A null [by] takes the second number off the stack. */
-        class Math(val operation: (Double, Double) -> Double, val by: Double?) : Token
+        class Two(val step: (Double, Double) -> Double, val by: Double?) : Token
+
+        /** Puts a number under the top one. */
+        class Under(val number: Double) : Token
+
+        /** Takes a condition, and the numbers for true and for false. */
+        object Choose : Token
+
+        /** Keeps the top number for later, and gets it back. */
+        class Keep(val slot: Int) : Token
+        class Kept(val slot: Int) : Token
     }
 
     private class Colors(val input: List<Double>, val argb: List<Long>)
@@ -42,27 +80,48 @@ internal class SharedValueFormula private constructor(
         // Read them all first, so whoever reads observes every one of them
         // even when the first has no number yet.
         val current = ids.map(read)
+        if (!isKnown) return null
+
         var next = 0
         val stack = ArrayDeque<Double>()
+        val kept = DoubleArray(slots)
 
         for (token in tokens) {
-            if (token is Token.Value) {
-                stack.addLast(current[next++] ?: token.initial ?: return null)
-                continue
+            val top = when (token) {
+                is Token.Value -> {
+                    stack.addLast(current[next++] ?: token.initial ?: return null)
+                    continue
+                }
+                is Token.Number -> {
+                    stack.addLast(token.number)
+                    continue
+                }
+                is Token.Kept -> {
+                    stack.addLast(kept[token.slot])
+                    continue
+                }
+                else -> stack.removeLastOrNull() ?: return null
             }
 
-            val top = stack.removeLastOrNull() ?: return null
             stack.addLast(
                 when (token) {
-                    is Token.Value -> top
+                    is Token.Value, is Token.Number, is Token.Kept -> top
                     is Token.Interpolate -> {
                         val (from, to, t) = place(top, token.input)
                         token.output[from] + t * (token.output[to] - token.output[from])
                     }
                     is Token.Clamp -> max(token.low, min(token.high, top))
-                    is Token.Math ->
-                        if (token.by != null) token.operation(top, token.by)
-                        else token.operation(stack.removeLastOrNull() ?: return null, top)
+                    is Token.One -> token.step(top)
+                    is Token.Two ->
+                        if (token.by != null) token.step(top, token.by)
+                        else token.step(stack.removeLastOrNull() ?: return null, top)
+                    is Token.Choose -> {
+                        val then = stack.removeLastOrNull() ?: return null
+                        val condition = stack.removeLastOrNull() ?: return null
+                        if (condition != 0.0) then else top
+                    }
+                    is Token.Under -> top.also { stack.addLast(token.number) }
+                    is Token.Keep -> top.also { kept[token.slot] = it }
                 },
             )
         }
@@ -78,25 +137,63 @@ internal class SharedValueFormula private constructor(
     }
 
     companion object {
-        private val OPERATIONS: Map<String, (Double, Double) -> Double> = mapOf(
+        /** PHP refuses functions with more steps than this. */
+        private const val MAX_SLOTS = 1000
+
+        private fun truth(value: Boolean): Double = if (value) 1.0 else 0.0
+
+        /** Steps on one number. */
+        private val ONE: Map<String, (Double) -> Double> = mapOf(
+            "not" to { a -> truth(a == 0.0) },
+            "abs" to { a -> abs(a) },
+            "sqrt" to { a -> sqrt(a) },
+            "exp" to { a -> exp(a) },
+            "log" to { a -> ln(a) },
+            "sin" to { a -> sin(a) },
+            "cos" to { a -> cos(a) },
+            "tan" to { a -> tan(a) },
+            "asin" to { a -> asin(a) },
+            "acos" to { a -> acos(a) },
+            "atan" to { a -> atan(a) },
+            "floor" to { a -> floor(a) },
+            "ceil" to { a -> ceil(a) },
+            // Kotlin's own takes a half to the even number.
+            "round" to { a -> if (a < 0) -floor(-a + 0.5) else floor(a + 0.5) },
+            "trunc" to { a -> if (a.isFinite()) truncate(a) else 0.0 },
+            "finite" to { a -> if (a.isFinite()) a else 0.0 },
+        )
+
+        /** Steps on two. */
+        private val TWO: Map<String, (Double, Double) -> Double> = mapOf(
             "add" to { a, b -> a + b },
             "sub" to { a, b -> a - b },
             "mul" to { a, b -> a * b },
             "div" to { a, b -> if (b == 0.0) 0.0 else a / b },
+            "mod" to { a, b -> if (b == 0.0) 0.0 else a % b },
+            "pow" to { a, b -> a.pow(b) },
+            // Adding 0 takes the minus off -0, which would turn an angle at rest around.
+            "atan2" to { a, b -> atan2(a + 0.0, b + 0.0) },
             "min" to { a, b -> min(a, b) },
             "max" to { a, b -> max(a, b) },
+            "lt" to { a, b -> truth(a < b) },
+            "lte" to { a, b -> truth(a <= b) },
+            "gt" to { a, b -> truth(a > b) },
+            "gte" to { a, b -> truth(a >= b) },
+            "eq" to { a, b -> truth(a == b) },
+            "ne" to { a, b -> truth(a != b) },
+            "and" to { a, b -> truth(a != 0.0 && b != 0.0) },
+            "or" to { a, b -> truth(a != 0.0 || b != 0.0) },
         )
 
-        /**
-         * Null for a string that isn't a reference. A step it can't read is
-         * left out, as a shell older than the PHP code would need.
-         */
+        /** Null for a string that isn't a reference. */
         fun parse(ref: String): SharedValueFormula? {
             if (!ref.startsWith("__sv:")) return null
 
             val ids = mutableListOf<Int>()
             val tokens = mutableListOf<Token>()
             var colors: Colors? = null
+            var slots = 0
+            var isKnown = true
 
             for (part in ref.split("|")) {
                 val fields = part.split(":")
@@ -123,15 +220,30 @@ internal class SharedValueFormula private constructor(
                         val argb = args[1].mapNotNull { it.toLongOrNull(16) }
                         if (input.size >= 2 && input.size == argb.size) colors = Colors(input, argb)
                     }
+                    "if" -> tokens += Token.Choose
+                    "let", "get" -> {
+                        val slot = args.firstOrNull()?.first()?.toIntOrNull() ?: return null
+                        if (slot !in 0 until MAX_SLOTS) return null
+                        slots = max(slots, slot + 1)
+                        tokens += if (op == "let") Token.Keep(slot) else Token.Kept(slot)
+                    }
                     else -> {
-                        val operation = OPERATIONS[op] ?: continue
-                        val by = args.firstOrNull()?.let { number(it.first()) }
-                        if (args.isEmpty() || by != null) tokens += Token.Math(operation, by)
+                        val number = args.firstOrNull()?.let { number(it.first()) }
+                        if (args.isNotEmpty() && number == null) continue
+                        val one = ONE[op]
+                        val two = TWO[op]
+                        when {
+                            op == "number" && number != null -> tokens += Token.Number(number)
+                            op == "under" && number != null -> tokens += Token.Under(number)
+                            two != null -> tokens += Token.Two(two, number)
+                            one != null -> tokens += Token.One(one)
+                            else -> isKnown = false
+                        }
                     }
                 }
             }
 
-            return SharedValueFormula(ids, tokens, colors)
+            return SharedValueFormula(ids, tokens, colors, slots, isKnown)
         }
 
         /**

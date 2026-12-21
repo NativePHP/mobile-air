@@ -261,6 +261,9 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // ── Modifier chain ───────────────────────────────────────────
         // Outer to inner:
         //   base (sizing)
+        //   → nodeExit / nodeEnter          (outside everything the node draws, but inside
+        //                                    base: its `animate-layout` would follow a
+        //                                    node that isn't in its place yet)
         //   → heroMorph                     (shared-element bounds; must wrap
         //                                    the background, not sit inside it)
         //   → pressFeedback                 (wraps everything for visual scale/alpha on press)
@@ -270,8 +273,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         //   → nodeGestures                  (clickable; ripple now lives inside the scaled visual)
         //   → nodeAccessibility             (a11y-label replaces the children's semantics, inside the clickable so its action survives)
         //   → nodeLayout                    (padding)
-        //   → nodeExit / nodeEnter          (outside everything the node draws, its size included)
-        var modifier: Modifier = Modifier.nodeExit(node).nodeEnter(node).then(base)
+        var modifier: Modifier = base.nodeExit(node).nodeEnter(node)
 
         // Shared-element morph goes FIRST, i.e. outermost.
         //

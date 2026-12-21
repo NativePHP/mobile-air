@@ -41,11 +41,40 @@ struct SharedValueFormulaTests {
         #expect(color("__sv:1", [1: 1]) == nil)
     }
 
+    /// Those of `SharedValueFunctionTest.php`, at -7.5 and 2.
+    @Test(arguments: [
+        ("__sv:1|let:0|gt:0|get:0|get:0|div:4|if|finite", -1.875),
+        ("__sv:1:-7.5|lt:0|__sv:2:2|let:0|gte:3|not|and|get:0|eq:9|or|finite", 1),
+        ("__sv:1:-7.5|let:0|__sv:2:2|let:1|lte|get:0|get:1|ne|mul:2|add|finite", 3),
+        ("__sv:1|let:0|round|mul:1000|get:0|floor|mul:100|add|get:0|ceil|mul:10|add|get:0|trunc|add|finite", -8877),
+        ("__sv:1:-7.5|__sv:2:2|let:0|mod|get:0|pow:3|add|get:0|under:2|pow|add|finite", 10.5),
+        ("__sv:1:-7.5|let:0|sin|get:0|cos|add|__sv:2:2|let:1|tan|add|get:0|get:1|atan2|add|get:1|atan|add|finite", -2.9794497394546973),
+        ("__sv:2|let:0|sqrt|get:0|exp|add|get:0|log|add|get:0|mul:-1|abs|add|get:0|div:4|let:1|asin|add|get:1|acos|add|finite", 13.067213168658627),
+        ("__sv:1|sqrt|finite", 0),
+        ("__sv:1|sqrt|trunc|gt:-1|finite", 1),
+        ("__sv:2|let:0|sub:2|under:5|div|get:0|trunc|mod:0|add|finite", 0),
+    ] as [(String, Double)]) func runsFunctions(ref: String, result: Double) throws {
+        let value = try #require(value(ref, [1: -7.5, 2: 2]))
+        #expect(abs(value - result) < 1e-12)
+    }
+
+    @Test func doesNotTurnAnAngleAroundAtRest() {
+        #expect(value("__sv:1|let:0|get:0|atan2", [1: -0.0]) == 0)
+    }
+
+    @Test func stopsAtAStepFromNewerPhpCode() {
+        #expect(value("__sv:1|teleport:3", [1: 1]) == nil)
+        #expect(SharedValueFormula("__sv:1|let:5000") == nil)
+        #expect(SharedValueFormula("__sv:1|get:-1") == nil)
+    }
+
     @Test func survivesWhatPhpWouldNotSend() {
         #expect(SharedValueFormula("12") == nil)
         #expect(SharedValueFormula("__sv:x") == nil)
         #expect(value("__sv:1|add", [1: 1]) == nil)
-        #expect(value("__sv:1|teleport:3|interp:1:2|add:nan", [1: 1]) == 1)
+        #expect(value("__sv:1|if", [1: 1]) == nil)
+        #expect(value("__sv:1|get:3", [1: 1]) == 0)
+        #expect(value("__sv:1|interp:1:2|add:nan", [1: 1]) == 1)
         #expect(value("__sv:1|mul:1e300|mul:1e300", [1: 1]) == nil)
     }
 }

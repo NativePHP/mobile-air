@@ -7,23 +7,63 @@ import Foundation
 ///   `__sv:1:0|__sv:2:5|mul:2|add`           value 1 + value 2 * 2
 ///   `__sv:42|color:0,200:FF000000,00FFFFFF` a colour
 ///
-/// Each value goes on a stack. A step works on the top one, and one without
-/// an argument takes the top two. In a formula over several values each id
-/// carries the number it has until native has one for it.
+/// Each value goes on a stack. A step works on the top one, and one that needs
+/// two numbers and carries none takes the top two. In a formula over several
+/// values each id carries the number it has until native has one for it.
+///
+/// A PHP function given to `map()` or `derive()` arrives as the same kind of
+/// list. It has nothing to jump to or repeat, so it takes as long as it is.
+/// True is 1 and false is 0; anything but 0 counts as true.
 ///
 /// Android twin: `ui/nativerender/SharedValueFormula.kt`. PHP does the same
-/// sums in `SharedValue::value()` and `SharedColor::value()`.
+/// sums in `Functions/Program.php` and `SharedColor::value()`.
 struct SharedValueFormula {
     private enum Token {
         case value(id: Int, initial: Double?)
+        case number(Double)
         case interpolate(input: [Double], output: [Double])
         case clamp(min: Double, max: Double)
+        case one(One)
         /// nil takes the second number off the stack.
-        case math(Operation, by: Double?)
+        case two(Two, by: Double?)
+        /// Puts a number under the top one.
+        case under(Double)
+        /// Takes a condition, and the numbers for true and for false.
+        case choose
+        /// Keeps the top number for later, and gets it back.
+        case keep(slot: Int)
+        case kept(slot: Int)
     }
 
-    private enum Operation: String {
-        case add, sub, mul, div, min, max
+    /// Steps on one number.
+    private enum One: String {
+        case not, abs, sqrt, exp, log, sin, cos, tan, asin, acos, atan, floor, ceil, round, trunc, finite
+
+        func callAsFunction(_ a: Double) -> Double {
+            switch self {
+            case .not: return a == 0 ? 1 : 0
+            case .abs: return Swift.abs(a)
+            case .sqrt: return a.squareRoot()
+            case .exp: return Foundation.exp(a)
+            case .log: return Foundation.log(a)
+            case .sin: return Foundation.sin(a)
+            case .cos: return Foundation.cos(a)
+            case .tan: return Foundation.tan(a)
+            case .asin: return Foundation.asin(a)
+            case .acos: return Foundation.acos(a)
+            case .atan: return Foundation.atan(a)
+            case .floor: return a.rounded(.down)
+            case .ceil: return a.rounded(.up)
+            case .round: return a.rounded(.toNearestOrAwayFromZero)
+            case .trunc: return a.isFinite ? a.rounded(.towardZero) : 0
+            case .finite: return a.isFinite ? a : 0
+            }
+        }
+    }
+
+    /// Steps on two.
+    private enum Two: String {
+        case add, sub, mul, div, mod, pow, atan2, min, max, lt, lte, gt, gte, eq, ne, and, or
 
         func callAsFunction(_ a: Double, _ b: Double) -> Double {
             switch self {
@@ -31,8 +71,21 @@ struct SharedValueFormula {
             case .sub: return a - b
             case .mul: return a * b
             case .div: return b == 0 ? 0 : a / b
+            case .mod: return b == 0 ? 0 : a.truncatingRemainder(dividingBy: b)
+            case .pow: return Foundation.pow(a, b)
+            // Adding 0 takes the minus off -0, which would turn an angle at
+            // rest around.
+            case .atan2: return Foundation.atan2(a + 0, b + 0)
             case .min: return Swift.min(a, b)
             case .max: return Swift.max(a, b)
+            case .lt: return a < b ? 1 : 0
+            case .lte: return a <= b ? 1 : 0
+            case .gt: return a > b ? 1 : 0
+            case .gte: return a >= b ? 1 : 0
+            case .eq: return a == b ? 1 : 0
+            case .ne: return a != b ? 1 : 0
+            case .and: return a != 0 && b != 0 ? 1 : 0
+            case .or: return a != 0 || b != 0 ? 1 : 0
             }
         }
     }
@@ -42,15 +95,20 @@ struct SharedValueFormula {
     private let tokens: [Token]
     /// The last step of a colour, which has no number to go on with.
     private let colors: (input: [Double], argb: [UInt32])?
+    private let slots: Int
+    /// False with a step it doesn't know, from PHP code newer than the shell.
+    /// It then has no result, which leaves a prop at PHP's number for it.
+    private let isKnown: Bool
 
-    /// nil for a string that isn't a reference. A step it can't read is
-    /// left out, as a shell older than the PHP code would need.
+    /// nil for a string that isn't a reference.
     init?(_ ref: String) {
         guard ref.hasPrefix("__sv:") else { return nil }
 
         var tokens: [Token] = []
         var ids: [Int] = []
         var colors: (input: [Double], argb: [UInt32])?
+        var slots = 0
+        var isKnown = true
 
         for part in ref.split(separator: "|") {
             let fields = part.split(separator: ":").map(String.init)
@@ -77,11 +135,26 @@ struct SharedValueFormula {
                 let argb = args[1].compactMap { UInt32($0, radix: 16) }
                 guard input.count >= 2, input.count == argb.count else { continue }
                 colors = (input, argb)
+            case "if":
+                tokens.append(.choose)
+            case "let", "get":
+                guard let slot = args.first?.first.flatMap({ Int($0) }), (0..<Self.maxSlots).contains(slot) else { return nil }
+                slots = max(slots, slot + 1)
+                tokens.append(op == "let" ? .keep(slot: slot) : .kept(slot: slot))
             default:
-                guard let operation = Operation(rawValue: op) else { continue }
-                let by = args.first?.first.flatMap(Self.number)
-                guard args.isEmpty || by != nil else { continue }
-                tokens.append(.math(operation, by: by))
+                let number = args.first?.first.flatMap(Self.number)
+                guard args.isEmpty || number != nil else { continue }
+                if op == "number", let number {
+                    tokens.append(.number(number))
+                } else if op == "under", let number {
+                    tokens.append(.under(number))
+                } else if let two = Two(rawValue: op) {
+                    tokens.append(.two(two, by: number))
+                } else if let one = One(rawValue: op) {
+                    tokens.append(.one(one))
+                } else {
+                    isKnown = false
+                }
             }
         }
 
@@ -89,7 +162,12 @@ struct SharedValueFormula {
         self.ids = ids
         self.tokens = tokens
         self.colors = colors
+        self.slots = slots
+        self.isKnown = isKnown
     }
+
+    /// PHP refuses functions with more steps than this.
+    private static let maxSlots = 1000
 
     /// nil while a value has no number at all: neither `read` nor the
     /// reference knows one.
@@ -97,34 +175,55 @@ struct SharedValueFormula {
         // Read them all first, so a view observes every one of them even
         // when the first has no number yet.
         let current = ids.map(read)
+        guard isKnown else { return nil }
+
         var next = 0
         var stack: [Double] = []
+        var kept = [Double](repeating: 0, count: slots)
 
         for token in tokens {
-            if case .value(_, let initial) = token {
+            switch token {
+            case .value(_, let initial):
                 guard let number = current[next] ?? initial else { return nil }
                 next += 1
                 stack.append(number)
                 continue
+            case .number(let number):
+                stack.append(number)
+                continue
+            case .kept(let slot):
+                stack.append(kept[slot])
+                continue
+            default:
+                break
             }
 
             guard var top = stack.popLast() else { return nil }
 
             switch token {
-            case .value:
+            case .value, .number, .kept:
                 break
             case .interpolate(let input, let output):
                 let (from, to, t) = Self.place(top, in: input)
                 top = output[from] + t * (output[to] - output[from])
             case .clamp(let low, let high):
                 top = max(low, min(high, top))
-            case .math(let operation, let by):
+            case .one(let step):
+                top = step(top)
+            case .two(let step, let by):
                 if let by {
-                    top = operation(top, by)
+                    top = step(top, by)
                 } else {
                     guard let first = stack.popLast() else { return nil }
-                    top = operation(first, top)
+                    top = step(first, top)
                 }
+            case .choose:
+                guard let then = stack.popLast(), let condition = stack.popLast() else { return nil }
+                if condition != 0 { top = then }
+            case .under(let number):
+                stack.append(number)
+            case .keep(let slot):
+                kept[slot] = top
             }
 
             stack.append(top)

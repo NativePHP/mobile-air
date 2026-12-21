@@ -45,12 +45,45 @@ class SharedValueFormulaTest {
         assertNull(color("__sv:1", 1.0))
     }
 
+    /** Those of `SharedValueFunctionTest.php`, at -7.5 and 2. */
+    @Test
+    fun runsFunctions() {
+        listOf(
+            "__sv:1|let:0|gt:0|get:0|get:0|div:4|if|finite" to -1.875,
+            "__sv:1:-7.5|lt:0|__sv:2:2|let:0|gte:3|not|and|get:0|eq:9|or|finite" to 1.0,
+            "__sv:1:-7.5|let:0|__sv:2:2|let:1|lte|get:0|get:1|ne|mul:2|add|finite" to 3.0,
+            "__sv:1|let:0|round|mul:1000|get:0|floor|mul:100|add|get:0|ceil|mul:10|add|get:0|trunc|add|finite" to -8877.0,
+            "__sv:1:-7.5|__sv:2:2|let:0|mod|get:0|pow:3|add|get:0|under:2|pow|add|finite" to 10.5,
+            "__sv:1:-7.5|let:0|sin|get:0|cos|add|__sv:2:2|let:1|tan|add|get:0|get:1|atan2|add|get:1|atan|add|finite" to -2.9794497394546973,
+            "__sv:2|let:0|sqrt|get:0|exp|add|get:0|log|add|get:0|mul:-1|abs|add|get:0|div:4|let:1|asin|add|get:1|acos|add|finite" to 13.067213168658627,
+            "__sv:1|sqrt|finite" to 0.0,
+            "__sv:1|sqrt|trunc|gt:-1|finite" to 1.0,
+            "__sv:2|let:0|sub:2|under:5|div|get:0|trunc|mod:0|add|finite" to 0.0,
+        ).forEach { (ref, result) ->
+            assertEquals(ref, result, value(ref, 1 to -7.5, 2 to 2.0)!!, 1e-12)
+        }
+    }
+
+    @Test
+    fun doesNotTurnAnAngleAroundAtRest() {
+        assertEquals(0.0, value("__sv:1|let:0|get:0|atan2", 1 to -0.0)!!, 0.0)
+    }
+
+    @Test
+    fun stopsAtAStepFromNewerPhpCode() {
+        assertNull(value("__sv:1|teleport:3", 1 to 1.0))
+        assertNull(SharedValueFormula.parse("__sv:1|let:5000"))
+        assertNull(SharedValueFormula.parse("__sv:1|get:-1"))
+    }
+
     @Test
     fun survivesWhatPhpWouldNotSend() {
         assertNull(SharedValueFormula.parse("12"))
         assertNull(SharedValueFormula.parse("__sv:x"))
         assertNull(value("__sv:1|add", 1 to 1.0))
-        assertEquals(1.0, value("__sv:1|teleport:3|interp:1:2|add:nan", 1 to 1.0)!!, 0.0)
+        assertNull(value("__sv:1|if", 1 to 1.0))
+        assertEquals(0.0, value("__sv:1|get:3", 1 to 1.0)!!, 0.0)
+        assertEquals(1.0, value("__sv:1|interp:1:2|add:nan", 1 to 1.0)!!, 0.0)
         assertNull(value("__sv:1|mul:1e300|mul:1e300", 1 to 1.0))
     }
 }

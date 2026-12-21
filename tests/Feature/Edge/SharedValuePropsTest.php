@@ -67,6 +67,22 @@ it('binds colours and corners', function () {
         ]);
 });
 
+it('binds functions written in the attributes, on one line too', function () {
+    $x = SharedValue::make(30);
+    $tree = boundTree(<<<'BLADE'
+        <native:column :translate-x="$x->map(fn ($v) => $v > 20 ? $v * 2 : 0)" :translate-y="$x->map(fn ($v) => $v < 20 ? 1 : $v * 3)"
+            :scale="Native\Mobile\Edge\SharedValue::derive(fn () => $x->value() / 60)" />
+        BLADE, compact('x'));
+
+    expect($tree['props'])->toMatchArray([
+        'translate-x' => 60.0,
+        'translate-x_sv' => "__sv:{$x->id}|let:0|gt:20|get:0|mul:2|number:0|if|finite",
+        'translate-y' => 90.0,
+        'scale' => 0.5,
+        'scale_sv' => "__sv:{$x->id}|div:60|finite",
+    ]);
+});
+
 it('binds the colour of a text', function () {
     $x = SharedValue::make(0);
     $color = $x->interpolateColors([0, 1], ['black', 'white']);
