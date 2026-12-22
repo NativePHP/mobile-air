@@ -1045,6 +1045,14 @@ it('parses negative insets so an absolute child can overhang its container', fun
     expect(TailwindParser::parse('-left-0.5'))->toBe(['positionLeft' => -2.0]);
 });
 
+it('cuts off what hangs over the edges with overflow-hidden', function () {
+    expect(TailwindParser::parse('overflow-hidden'))->toBe(['overflow' => 1])
+        ->and(TailwindParser::parse('overflow-visible'))->toBe(['overflow' => 0])
+        // Scrolling is a scroll-view's.
+        ->and(TailwindParser::parse('overflow-scroll'))->toBe([])
+        ->and(NativeElementCollector::buildLayoutArray(['overflow' => 1]))->toMatchArray(['overflow' => 1]);
+});
+
 it('parses negative arbitrary values', function () {
     expect(TailwindParser::parse('-right-[12]'))->toBe(['positionRight' => -12.0]);
     expect(TailwindParser::parse('-mt-[6]'))->toBe(['marginTop' => -6.0]);

@@ -91,6 +91,7 @@ class NativeTagPrecompiler
         'dragEnd',
         'trigger',
         'navigated',
+        'entered',
     ];
 
     /** @var string[] Plugin-declared `@event` names. */

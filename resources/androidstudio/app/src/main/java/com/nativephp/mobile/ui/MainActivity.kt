@@ -228,6 +228,7 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
                 colorScheme = nativeUiMaterialColorScheme(isDark),
                 typography = NativeUIThemeProvider.resolveTypography(),
             ) {
+                com.nativephp.mobile.ui.nativerender.SharedValueSources.Observe()
                 Box(modifier = Modifier.fillMaxSize()) {
                     // The heavy MainScreen tree (Scaffold + drawer + WebView) is gated on
                     // showContent; until boot is ready the first frame is just the splash.

@@ -396,6 +396,12 @@ class NativeElementBridge private constructor() {
                             PerformanceTracker.onTreeDiffed(0, 0, nc, false)
                             PerformanceTracker.onShadowThreadWork(tParseEnd - tParseStart, 0)
                         }
+                        val sameScreen = when {
+                            !update.isNav -> prev
+                            nativeChromeContinuation && newUri.isNotEmpty() -> nativeChromePrevTrees.tree(newUri)
+                            else -> null
+                        }
+                        NodeArrival.mark(diffedTree.root, sameScreen?.root)
                         previousTree = diffedTree
 
                         // Track per-URI for native chrome so future publishes

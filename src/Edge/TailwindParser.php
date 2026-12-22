@@ -793,6 +793,11 @@ class TailwindParser
             $class === 'absolute' => ['positionType' => 1],
             $class === 'relative' => ['positionType' => 0],
 
+            // What hangs over the edges is cut off, or not. Scrolling is a
+            // scroll-view's, so `overflow-auto` and `-scroll` stay unknown.
+            $class === 'overflow-hidden' => ['overflow' => 1],
+            $class === 'overflow-visible' => ['overflow' => 0],
+
             // Padding
             str_starts_with($class, 'px-') => self::parseSpacingAxis('padding', 'x', substr($class, 3)),
             str_starts_with($class, 'py-') => self::parseSpacingAxis('padding', 'y', substr($class, 3)),

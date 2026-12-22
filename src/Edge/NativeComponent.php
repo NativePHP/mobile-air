@@ -2358,6 +2358,20 @@ abstract class NativeComponent
             return;
         }
 
+        // A motion with a `finished` callback has ended (SharedValue).
+        if ($eventName === SharedValue::FINISHED_EVENT) {
+            $this->nativeEventUnheard = ! $this->runMotionFinished($payload);
+
+            return;
+        }
+
+        // Something a SharedValue's onChange() watches has changed.
+        if ($eventName === SharedValue::CHANGED_EVENT) {
+            $this->nativeEventUnheard = ! $this->runValueChanged($payload);
+
+            return;
+        }
+
         // A runloop extension may claim the event as its own plumbing (an
         // answer to a request it made while the loop blocked, say). A
         // claimed event reaches no listener, and the re-render at the top
@@ -3000,6 +3014,65 @@ abstract class NativeComponent
             NativeCallbacks::forget($id);
             AsyncTaskRegistry::forget($id);
         }
+    }
+
+    /**
+     * Run the `finished` callback of a motion, on the component it was
+     * written in. Like an async task's, it is dropped once that component, or
+     * the screen that started the motion, is no longer showing. Returns
+     * whether it ran.
+     */
+    private function runMotionFinished(mixed $payload): bool
+    {
+        $token = is_array($payload) ? ($payload['token'] ?? null) : null;
+        $taken = is_string($token) ? SharedValue::takeFinished($token) : null;
+
+        if ($taken === null) {
+            return false;
+        }
+
+        [$callback, $origin] = $taken;
+        $writtenIn = (new \ReflectionFunction($callback))->getClosureThis();
+
+        return $this->runWhereShowing($callback, $writtenIn instanceof self ? $writtenIn : $origin, 'motion finished');
+    }
+
+    /** Run what `SharedValue::onChange()` was given. Returns whether it ran. */
+    private function runValueChanged(mixed $payload): bool
+    {
+        $token = is_array($payload) ? ($payload['token'] ?? null) : null;
+        $value = is_array($payload) ? ($payload['value'] ?? null) : null;
+
+        if (! is_string($token) || ! is_numeric($value)) {
+            return false;
+        }
+
+        $changed = SharedValue::changed($token, (float) $value);
+
+        if ($changed === null) {
+            return false;
+        }
+
+        [$callback, $owner] = $changed;
+
+        try {
+            return $this->runWhereShowing(fn () => $callback((float) $value), $owner, 'value changed');
+        } finally {
+            SharedValue::heard($token);
+        }
+    }
+
+    private function runWhereShowing(\Closure $callback, ?self $owner, string $why): bool
+    {
+        if ($owner !== null && ! in_array($owner, iterator_to_array($this->componentTree(), false), true)) {
+            NativeRouter::debugLog("{$why}: dropped, the component it belongs to is no longer showing");
+
+            return false;
+        }
+
+        ($owner ?? $this)->__runHandler($callback);
+
+        return true;
     }
 
     /**

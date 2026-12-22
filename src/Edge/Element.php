@@ -761,13 +761,21 @@ abstract class Element
      * and size, new ones fade in and removed ones fade out. Mirror of the
      * `animate-layout` attribute. Off by default, and `false` leaves the prop
      * off the wire, so a node that never asks renders exactly as before.
+     *
+     * They slide with a spring, or in `$ms` with an `$easing` that
+     * `Motion::timing()` takes.
+     *
+     * @param  string|array<array-key, mixed>|\Closure|null  $easing
      */
-    public function animateLayout(bool $on = true): static
+    public function animateLayout(bool $on = true, ?int $ms = null, string|array|\Closure|null $easing = null, int $delay = 0): static
     {
+        unset(
+            $this->extraProps['animate_layout'], $this->extraProps['layout_duration'],
+            $this->extraProps['layout_easing'], $this->extraProps['layout_delay'],
+        );
+
         if ($on) {
-            $this->extraProps['animate_layout'] = true;
-        } else {
-            unset($this->extraProps['animate_layout']);
+            $this->extraProps = [...$this->extraProps, ...NativeElementCollector::layoutAnimation($ms, $easing, $delay)];
         }
 
         return $this;
