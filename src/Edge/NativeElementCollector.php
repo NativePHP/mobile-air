@@ -61,6 +61,37 @@ class NativeElementCollector
     ];
 
     /**
+     * Attributes read under their camelCase name that may also be written
+     * in kebab-case: `fill-width` for `fillWidth`, `align-items` for
+     * `alignItems`. The precompiler keeps attribute names as written, so
+     * without this the kebab spellings were silently ignored.
+     *
+     * The layout and style keys are what TailwindParser emits and the
+     * shared appliers read; the text keys let an explicit `font-size="30"`
+     * beat a `text-lg` class (Text reads the camel key first, and class
+     * keys are camel). `tintColor` is Image's.
+     */
+    protected const KEBAB_ALIASED_ATTRIBUTES = [
+        // Layout
+        'fillWidth', 'fillHeight', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight',
+        'aspectRatio', 'flexGrow', 'flexShrink', 'flexBasis', 'flexWrap', 'flexDirection',
+        'alignItems', 'alignSelf', 'justifyContent',
+        'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+        'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+        'safeArea', 'safeAreaTop', 'safeAreaBottom',
+        'positionType', 'positionTop', 'positionRight', 'positionBottom', 'positionLeft',
+        // Style
+        'borderRadius', 'borderWidth', 'borderColor', 'borderStyle',
+        'glowColor', 'glowRadius', 'glowOpacity', 'glassOpacity',
+        // Text
+        'fontSize', 'fontWeight', 'fontStyle', 'fontFamily', 'lineThrough', 'textTransform',
+        'letterSpacing', 'maxLines', 'textAlign', 'lineHeight', 'lineHeightPx', 'minScale',
+        'contentTransition', 'textOutline',
+        // Image
+        'tintColor',
+    ];
+
+    /**
      * Wire prop for each side's border width, keyed to the TailwindParser
      * attribute that sets it. Clockwise from the top, as the renderers walk them.
      */
@@ -503,17 +534,56 @@ class NativeElementCollector
 
     // ── Streaming methods (write directly to C) ──────
 
-    public static function openStreaming(string $type, array $attrs): void
+    /**
+     * Give every kebab-case spelling in KEBAB_ALIASED_ATTRIBUTES its camelCase
+     * key, unless the camelCase key was written too. The kebab key stays, so
+     * an element that reads it directly still sees it.
+     */
+    public static function normalizeAttributeNames(array $attrs): array
     {
-        if (isset($attrs['class'])) {
-            $classAttrs = TailwindParser::parse($attrs['class']);
-            if (count($attrs) === 1) {
-                $attrs = $classAttrs;
-            } else {
-                $attrs = array_merge($classAttrs, $attrs);
-                unset($attrs['class']);
+        foreach (self::KEBAB_ALIASED_ATTRIBUTES as $camel) {
+            $kebab = strtolower(preg_replace('/[A-Z]/', '-$0', $camel));
+
+            if (array_key_exists($kebab, $attrs) && ! array_key_exists($camel, $attrs)) {
+                $attrs[$camel] = $attrs[$kebab];
             }
         }
+
+        return $attrs;
+    }
+
+    /**
+     * Normalize attribute names, then fold `class` in under them: what the
+     * classes set is the base, and an attribute written on the tag wins.
+     */
+    public static function resolveAttributes(array $attrs): array
+    {
+        $attrs = static::normalizeAttributeNames($attrs);
+
+        if (! isset($attrs['class'])) {
+            return $attrs;
+        }
+
+        $classAttrs = TailwindParser::parse($attrs['class']);
+        unset($attrs['class']);
+
+        if ($attrs === []) {
+            return $classAttrs;
+        }
+
+        // A `:dark` array merges per key onto the class's dark companions
+        // (e.g. `dark.bg` from `bg-theme-*`): its own keys win, the rest
+        // survive instead of being replaced wholesale.
+        if (is_array($classAttrs['dark'] ?? null) && is_array($attrs['dark'] ?? null)) {
+            $attrs['dark'] = array_merge($classAttrs['dark'], $attrs['dark']);
+        }
+
+        return array_merge($classAttrs, $attrs);
+    }
+
+    public static function openStreaming(string $type, array $attrs): void
+    {
+        $attrs = static::resolveAttributes($attrs);
 
         [$nodeId, $myKeyPath] = static::resolveStreamingKey($attrs);
         static::$keyPathStack[] = $myKeyPath;
@@ -532,6 +602,7 @@ class NativeElementCollector
                 + static::buildHeroProps($attrs)
                 + static::buildLayoutAnimationProps($attrs)
                 + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
+            $props += static::streamingBuiltinProps($type, $attrs);
             $onPress = static::resolveOnPress($attrs);
             $onLongPress = static::resolveOnLongPress($attrs);
 
@@ -551,6 +622,11 @@ class NativeElementCollector
             // ScrollView needs overflow: scroll so the flex layout doesn't constrain children
             if ($type === 'scroll_view' && ! isset($layout['overflow'])) {
                 $layout['overflow'] = 2;
+            }
+            // A horizontal scroll view lays its children out in a row, as
+            // ScrollView::horizontal() does on the default path.
+            if ($type === 'scroll_view' && ($props['axis'] ?? null) === 'horizontal' && ! isset($layout['flex_direction'])) {
+                $layout['flex_direction'] = 1;
             }
 
             nphp_node_open(
@@ -574,14 +650,12 @@ class NativeElementCollector
             static::applyStyle($element, $attrs);
             static::applyCallbacks($element, $attrs);
             static::applyElementProps($element, $attrs);
+            static::applySharedProps($element, $attrs);
 
             $layout = $element->getLayout();
             $style = $element->getStyle();
             $props = $element->getResolvedProps(static::$callbacks);
             $darkProps = (isset($attrs['dark']) ? static::buildDarkProps($attrs) : [])
-                + (isset($attrs['gradient']) ? static::buildGradientProps($attrs) : [])
-                + static::buildCornerRadiusProps($attrs)
-                + static::buildBorderProps($attrs)
                 + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
             if (! empty($darkProps)) {
                 $props = array_merge($props ?? [], $darkProps);
@@ -601,6 +675,35 @@ class NativeElementCollector
         }
     }
 
+    /**
+     * Props the streaming builtin path has to add itself, because it never
+     * builds an Element: accessibility on every type, and on a scroll view
+     * the axis, indicator, auto-scroll and anchor props the default path
+     * gets from applyElementProps() / applyStyle().
+     */
+    protected static function streamingBuiltinProps(string $type, array $attrs): array
+    {
+        $props = [];
+
+        if (isset($attrs['a11y-label']) || isset($attrs['a11yLabel'])) {
+            $props['a11y_label'] = (string) ($attrs['a11y-label'] ?? $attrs['a11yLabel']);
+        }
+        if (isset($attrs['a11y-hint']) || isset($attrs['a11yHint'])) {
+            $props['a11y_hint'] = (string) ($attrs['a11y-hint'] ?? $attrs['a11yHint']);
+        }
+
+        if ($type === 'scroll_view') {
+            $scrollView = ScrollView::make();
+            static::applyElementProps($scrollView, $attrs);
+            if (isset($attrs['scroll-anchor'])) {
+                $scrollView->setProp('scroll_anchor', (string) $attrs['scroll-anchor']);
+            }
+            $props += $scrollView->getResolvedProps(static::$callbacks ?? new CallbackRegistry);
+        }
+
+        return $props;
+    }
+
     public static function closeStreaming(): void
     {
         nphp_node_close();
@@ -611,15 +714,7 @@ class NativeElementCollector
 
     public static function leafStreaming(string $type, array $attrs): void
     {
-        if (isset($attrs['class'])) {
-            $classAttrs = TailwindParser::parse($attrs['class']);
-            if (count($attrs) === 1) {
-                $attrs = $classAttrs;
-            } else {
-                $attrs = array_merge($classAttrs, $attrs);
-                unset($attrs['class']);
-            }
-        }
+        $attrs = static::resolveAttributes($attrs);
 
         // Phase 1 — leaves derive an id from `native:key` but don't
         // push onto the path stack (no children to inherit it).
@@ -638,6 +733,7 @@ class NativeElementCollector
                 + static::buildHeroProps($attrs)
                 + static::buildLayoutAnimationProps($attrs)
                 + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
+            $props += static::streamingBuiltinProps($type, $attrs);
             $onPress = static::resolveOnPress($attrs);
             $onLongPress = static::resolveOnLongPress($attrs);
 
@@ -675,14 +771,12 @@ class NativeElementCollector
             static::applyStyle($element, $attrs);
             static::applyCallbacks($element, $attrs);
             static::applyElementProps($element, $attrs);
+            static::applySharedProps($element, $attrs);
 
             $layout = $element->getLayout();
             $style = $element->getStyle();
             $props = $element->getResolvedProps(static::$callbacks);
             $darkProps = (isset($attrs['dark']) ? static::buildDarkProps($attrs) : [])
-                + (isset($attrs['gradient']) ? static::buildGradientProps($attrs) : [])
-                + static::buildCornerRadiusProps($attrs)
-                + static::buildBorderProps($attrs)
                 + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
             if (! empty($darkProps)) {
                 $props = array_merge($props ?? [], $darkProps);
@@ -1909,16 +2003,9 @@ class NativeElementCollector
         // Raw-class capture happens BEFORE parsing consumes the attribute.
         $rawClass = isset(static::$capturedAttributes['class']) ? ($attrs['class'] ?? null) : null;
 
-        // Parse Tailwind classes into attribute array
-        if (isset($attrs['class'])) {
-            $classAttrs = TailwindParser::parse($attrs['class']);
-            if (count($attrs) === 1) {
-                $attrs = $classAttrs;
-            } else {
-                $attrs = array_merge($classAttrs, $attrs);
-                unset($attrs['class']);
-            }
-        }
+        // Parse Tailwind classes into attribute array, and accept kebab-case
+        // spellings of the camelCase attributes.
+        $attrs = static::resolveAttributes($attrs);
 
         // Phase 1 — pull the key off here so applyAttributes downstream doesn't
         // see it and route it as a prop. `native-key` is the precompiled form of
@@ -1984,6 +2071,28 @@ class NativeElementCollector
             }
         }
 
+        static::applySharedProps($element, $attrs);
+
+        // Responsive variants (`md:` / `lg:` classes) ride the prop bag as
+        // one JSON string the native NodeView resolves against the live
+        // window width — the packed node has no room for alternatives.
+        if (isset($attrs['variants'])) {
+            foreach (static::buildVariantProps($attrs, fn () => static::makeElement($type)) as $key => $value) {
+                $element->setProp($key, $value);
+            }
+        }
+
+        return $element;
+    }
+
+    /**
+     * The props every element takes through the generic prop bag, whatever
+     * its type: gradients, transform/press animation, per-corner radius,
+     * per-side borders and accessibility. One place, so the Blade path,
+     * `Element::class()` and the streaming path can't drift apart.
+     */
+    public static function applySharedProps(Element $element, array $attrs): void
+    {
         // Gradient props — same central `setProp` path as animation below, so
         // `bg-gradient-to-*` works on every element type without per-element
         // wiring.
@@ -2009,15 +2118,6 @@ class NativeElementCollector
         foreach (static::buildBorderProps($attrs) as $key => $value) {
             $element->setProp($key, $value);
         }
-        // Responsive variants (`md:` / `lg:` classes) ride the prop bag as
-        // one JSON string the native NodeView resolves against the live
-        // window width — the packed node has no room for alternatives.
-        if (isset($attrs['variants'])) {
-            foreach (static::buildVariantProps($attrs, fn () => static::makeElement($type)) as $key => $value) {
-                $element->setProp($key, $value);
-            }
-        }
-
         // Accessibility props — same central path, so every element honors
         // `a11y-label` / `a11y-hint` even without per-element wiring (the
         // HasA11y trait covers the fluent API; setProp is idempotent when
@@ -2028,8 +2128,6 @@ class NativeElementCollector
         if (isset($attrs['a11y-hint']) || isset($attrs['a11yHint'])) {
             $element->setProp('a11y_hint', (string) ($attrs['a11y-hint'] ?? $attrs['a11yHint']));
         }
-
-        return $element;
     }
 
     public static function applyLayout(Element $element, array $attrs): void
@@ -2135,6 +2233,11 @@ class NativeElementCollector
         }
         if (isset($attrs['flexShrink'])) {
             $element->flexShrink((float) $attrs['flexShrink']);
+        }
+        // Was only read on the streaming path, so `flex-basis` and the basis
+        // half of `flex-1` never reached the default one.
+        if (isset($attrs['flexBasis']) && is_numeric($attrs['flexBasis'])) {
+            $element->flexBasis((float) $attrs['flexBasis']);
         }
         if (isset($attrs['flexWrap'])) {
             $element->flexWrap((int) $attrs['flexWrap']);

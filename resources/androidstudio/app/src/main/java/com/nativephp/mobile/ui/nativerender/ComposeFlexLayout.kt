@@ -105,7 +105,41 @@ internal fun rowChildDefinite(node: NativeUINode): Boolean {
     val layout = node.layout ?: return false
     return layout.flexGrow > 0f ||
         layout.widthMode == SizeMode.FILL ||
-        ((layout.widthMode == SizeMode.FIXED || layout.widthMode == SizeMode.PERCENT) && layout.width > 0f)
+        ((layout.widthMode == SizeMode.FIXED || layout.widthMode == SizeMode.PERCENT) && layout.width > 0f) ||
+        flexBasisMainSize(node, isRow = true) != null
+}
+
+/**
+ * The main-axis size a child's `flex_basis` gives it, in dp, or null when
+ * the basis leaves the existing sizing alone. Mirrors FlexContainer.swift's
+ * hypothetical main size: an explicit basis wins, else a growing child
+ * starts from 0, else it takes its content size.
+ *
+ *  - No basis (mode unset): null, so nothing changes for nodes that send none.
+ *  - flex-grow > 0, or main-axis FILL (which iOS promotes to grow 1): null.
+ *    These children get `Modifier.weight()`, which hands out the room left
+ *    after the unweighted siblings, i.e. growth from a basis of 0. That is
+ *    exactly Tailwind's `flex-1` (grow 1, shrink 1, basis 0). A grown child
+ *    with a basis above 0 also gets only its weighted share; iOS adds the
+ *    basis to the share, and the two agree only when bases are proportional
+ *    to the grow factors.
+ *  - Basis 0 without growth: null. iOS then takes the measured content size
+ *    anyway (its re-measure keeps the larger value), as Android already does.
+ *  - An explicit main-axis size (`w-*` in a row, `h-*` in a column, or a
+ *    percent): null, so the authored size still decides what is drawn.
+ *  - Otherwise the basis: a row child is that wide (text wraps to it, as
+ *    iOS proposes that width), and a column child is at least that tall
+ *    (iOS keeps the larger of the basis and the content height).
+ */
+internal fun flexBasisMainSize(node: NativeUINode, isRow: Boolean): Float? {
+    val layout = node.layout ?: return null
+    if (layout.flexBasisMode != FlexBasisMode.SET || layout.flexBasis <= 0f) return null
+    if (layout.flexGrow > 0f) return null
+    val mainMode = if (isRow) layout.widthMode else layout.heightMode
+    val mainSize = if (isRow) layout.width else layout.height
+    if (mainMode == SizeMode.FILL) return null
+    if ((mainMode == SizeMode.FIXED || mainMode == SizeMode.PERCENT) && mainSize > 0f) return null
+    return layout.flexBasis
 }
 
 object AlignItems {
@@ -147,6 +181,7 @@ object Display {
  *   - justify_content → Arrangement
  *   - align_items → Alignment
  *   - flex_grow → Modifier.weight()
+ *   - flex_basis → width (row) / min height (column), see flexBasisMainSize
  *   - gap → Arrangement.spacedBy()
  *   - FILL width/height → fillMaxWidth/fillMaxHeight
  *   - FIXED width/height → width/height
@@ -585,7 +620,8 @@ private fun Modifier.layoutMotion(motion: ChildMotion, scope: CoroutineScope): M
 internal fun rowChildKeepsWidth(node: NativeUINode): Boolean {
     val layout = node.layout ?: return false
     if (rowChildWeight(node) > 0f) return false
-    return layout.flexShrink == 0f || (layout.widthMode == SizeMode.FIXED && layout.width > 0f)
+    return layout.flexShrink == 0f || (layout.widthMode == SizeMode.FIXED && layout.width > 0f) ||
+        flexBasisMainSize(node, isRow = true) != null
 }
 
 /** The Row weight `buildChildModifier` gives a row child: its flex-grow, or 1 for `w-full`. */
@@ -891,6 +927,12 @@ private fun buildChildModifier(
     }
     if (!isRow && layout?.heightMode == SizeMode.PERCENT && (layout.height) > 0f) {
         mod = mod.fillMaxHeight((layout.height / 100f).coerceIn(0f, 1f))
+    }
+
+    // Main axis: flex_basis (see flexBasisMainSize). Weighted children and
+    // children with an authored main size get null and are left as above.
+    flexBasisMainSize(node, isRow)?.let { basis ->
+        mod = if (isRow) mod.width(basis.dp) else mod.heightIn(min = basis.dp)
     }
 
     // Cross axis: fixed or fill
