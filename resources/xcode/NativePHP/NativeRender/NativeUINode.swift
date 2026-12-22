@@ -506,7 +506,11 @@ extension NodeLayout {
             minWidth: f("min_width", minWidth), minHeight: f("min_height", minHeight),
             maxWidth: f("max_width", maxWidth), maxHeight: f("max_height", maxHeight),
             flexBasis: f("flex_basis", flexBasis),
-            flexBasisMode: d["flex_basis"] != nil ? SizeMode.fixed : flexBasisMode,
+            // The packed flex_basis_mode is not a SizeMode: 0 = auto (unset),
+            // 1 = set, which is what FlexContainer checks. SizeMode.fixed is
+            // 0, so using it here dropped a variant's basis (`md:flex-1`
+            // lost its basis of 0 and grew to its content width).
+            flexBasisMode: d["flex_basis"] != nil ? 1 : flexBasisMode,
             flexWrap: i("flex_wrap", flexWrap), flexDirection: i("flex_direction", flexDirection),
             positionType: i("position_type", positionType),
             positionTop: pot, positionRight: por, positionBottom: pob, positionLeft: pol,

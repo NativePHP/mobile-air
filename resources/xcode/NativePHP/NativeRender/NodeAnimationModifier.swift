@@ -37,7 +37,7 @@ struct NodeAnimationModifier: ViewModifier {
             let ref = props.getString("opacity_sv", default: "")
             // Style opacity stays 1.0 when SV-bound (the collector routes
             // the binding through the prop bag), so it doubles as the
-            // pre-seed base for a wire-fresh id.
+            // value shown for a wire-fresh id until the store has one.
             let literal = CGFloat(style?.opacity ?? 1)
             if !ref.isEmpty, let v = store.evaluate(ref, initial: literal) {
                 return Double(v)
@@ -114,10 +114,10 @@ struct NodeAnimationModifier: ViewModifier {
 
     /// If a SharedValue binding is present for `prop`, evaluate it
     /// against the store. Otherwise return the literal. The literal is
-    /// also the pre-seed base: PHP writes the SharedValue's current
-    /// snapshot alongside every `{prop}_sv` binding, so an id the store
-    /// hasn't seen yet (fresh from a re-render) evaluates its formula
-    /// against that snapshot instead of 0.
+    /// also the pre-seed value: PHP writes the SharedValue's current
+    /// snapshot (formula already applied) alongside every `{prop}_sv`
+    /// binding, so an id the store hasn't seen yet (fresh from a
+    /// re-render) renders at that snapshot instead of 0.
     private func resolveTransform(_ prop: String, literal: CGFloat) -> CGFloat {
         let ref = props.getString("\(prop)_sv", default: "")
         if !ref.isEmpty, let v = store.evaluate(ref, initial: literal) {

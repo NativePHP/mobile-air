@@ -114,9 +114,10 @@ class SharedValue
 
     public function value(): float
     {
-        // Evaluate the formula chain on the PHP-side snapshot. This is
-        // mostly useful for `@drag-end` callbacks where PHP needs to
-        // make a decision based on where the user released.
+        // Evaluate the formula chain on the PHP-side value: the initial
+        // value, or whatever PHP last passed to setValue(). Gestures move
+        // the value natively and never write it back here; a `@drag-end`
+        // handler gets the released position as its own arguments.
         $v = $this->value;
         foreach ($this->formula as $step) {
             $v = match ($step['op']) {
@@ -131,8 +132,11 @@ class SharedValue
         return $v;
     }
 
-    /** Called by the framework when the native side reports a snapshot
-     *  (e.g. on drag-end). Not part of the dev-facing API. */
+    /**
+     * Set the value from PHP, e.g. in a `@drag-end` handler to keep where
+     * the user let go, or to reset a gesture. The framework never calls
+     * this: gesture positions are not written back automatically.
+     */
     public function setValue(float $value): void
     {
         $this->value = $value;

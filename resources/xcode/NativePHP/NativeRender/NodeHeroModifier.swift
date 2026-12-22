@@ -1,6 +1,7 @@
 import SwiftUI
+import UIKit
 
-/// Marks a node as a shared element and keeps its on-screen frame reported.
+/// Marks a node as a shared element so a morph can find it.
 ///
 /// Identity is the element's `ref` — the same handle used for test targeting.
 /// Two screens naming an element the same thing morph it between them during a
@@ -12,11 +13,20 @@ import SwiftUI
 /// `HeroFlightStore` for why SwiftUI needs the element lifted out of the screen
 /// layers rather than animated in place.
 ///
-/// Its two jobs:
-///   - **Report** the element's global frame, which is the origin of the next
-///     flight and the destination of the current one.
+/// Its jobs:
+///   - **Anchor** the element, so the store can ask where it is drawn at the
+///     moment a morph leaves from it (`HeroAnchorView`).
+///   - **Report** the element's frame while a flight is waiting to land on it.
 ///   - **Hide** the element while its copy is in transit, so the real one does
 ///     not double-draw beneath the overlay or leave a ghost at the origin.
+///
+/// The element's frame is NOT tracked the rest of the time. Tracking a global
+/// frame makes SwiftUI work out every tracked element's position again on
+/// every frame of a scroll, and refs are common (every test handle is one).
+/// On a shop home screen with ~30 refs, that tracking was about a quarter of
+/// the CPU spent scrolling. A morph only needs to know where an element was
+/// at the instant it leaves, so the store measures the anchor then, and
+/// SwiftUI only reports frames for the few refs a flight is waiting on.
 ///
 /// Motion is shaped by props read on the far side, in the store:
 ///   - `morph`          — frame (default) | position | size | none
@@ -46,26 +56,100 @@ struct NodeHeroModifier: ViewModifier {
             return AnyView(content)
         }
 
+        // A ref is hidden from the moment a morph pairs it until its flight
+        // lands, which is exactly when the store needs this element's frame
+        // as SwiftUI lays it out.
+        let inFlight = store.hidden.contains(ref)
+
         return AnyView(
             content
-                .opacity(store.hidden.contains(ref) ? 0 : 1)
-                .onGeometryChange(for: CGRect.self) { proxy in
-                    proxy.frame(in: .global)
-                } action: { rect in
-                    frame = rect
-                    store.report(ref: ref, rect: rect, isOutgoing: isOutgoing, screen: screen)
-                }
-                // A screen that stops being outgoing without moving (the tabs
-                // kept beneath a stack, made current again by an edge swipe)
-                // never gets another geometry change, and the store dropped
-                // its frames meanwhile. Report the last one again, or the next
-                // morph from this screen has nothing to fly from.
-                .onChange(of: isOutgoing) { _, outgoing in
-                    guard !outgoing, let frame else { return }
-                    store.report(ref: ref, rect: frame, isOutgoing: false, screen: screen)
+                .opacity(inFlight ? 0 : 1)
+                // Both live in the background so that adding or removing the
+                // frame tracking never changes the type of `content`'s branch,
+                // which would rebuild the element and everything inside it.
+                .background {
+                    HeroAnchor(ref: ref, screen: screen, isOutgoing: isOutgoing)
+                    if inFlight {
+                        Color.clear
+                            .onGeometryChange(for: CGRect.self) { proxy in
+                                proxy.frame(in: .global)
+                            } action: { rect in
+                                store.report(ref: ref, rect: rect, isOutgoing: isOutgoing, screen: screen)
+                            }
+                    }
                 }
         )
     }
+}
 
-    @State private var frame: CGRect?
+/// Puts a `HeroAnchorView` behind a ref'd element.
+private struct HeroAnchor: UIViewRepresentable {
+    let ref: String
+    let screen: String?
+    let isOutgoing: Bool
+
+    func makeUIView(context: Context) -> HeroAnchorView {
+        HeroAnchorView()
+    }
+
+    func updateUIView(_ view: HeroAnchorView, context: Context) {
+        view.ref = ref
+        view.screen = screen
+        view.isOutgoing = isOutgoing
+    }
+}
+
+/// An empty view the size of a ref'd element, which the store measures when
+/// a morph needs to know where the element is drawn.
+///
+/// A UIKit view rather than SwiftUI geometry because it can be asked on
+/// demand: a scroll carries it along with the element at no cost, and
+/// nothing runs until the store reads `drawnFrame`. Registered with the store
+/// only while it is in a window.
+final class HeroAnchorView: UIView {
+    var ref = ""
+    var screen: String?
+    var isOutgoing = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not supported")
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        HeroFlightStore.shared.anchorMoved(self)
+    }
+
+    /// Where the element is drawn right now, in window coordinates (the
+    /// overlay's coordinate space), or nil when it is not in a window.
+    ///
+    /// Read from the presentation layers where there are any, so an element
+    /// on a level UIKit is animating (a push or pop) is measured where it is
+    /// on screen, not where the animation will leave it.
+    var drawnFrame: CGRect? {
+        guard let window, !bounds.isEmpty else { return nil }
+        if let presented = layer.presentation(), let windowLayer = window.layer.presentation() {
+            return presented.convert(presented.bounds, to: windowLayer)
+        }
+        return convert(bounds, to: nil)
+    }
+
+    /// False when this view or one of its ancestors is hidden or fully
+    /// transparent, so a covered copy of the same ref loses to a visible one.
+    var isShowing: Bool {
+        var view: UIView? = self
+        while let current = view {
+            if current.isHidden || current.alpha < 0.01 { return false }
+            view = current.superview
+        }
+        return true
+    }
 }

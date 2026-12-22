@@ -41,11 +41,13 @@ final class SharedValueStore: ObservableObject {
     /// against the current store. Returns `nil` if the string is not
     /// a `__sv:` reference.
     ///
-    /// `initial` is the base value used when the store has no entry
-    /// for the id yet — callers pass the literal snapshot PHP wrote
-    /// alongside the binding, so a wire-fresh id (e.g. right after a
-    /// re-render minted a new SharedValue) renders at its initial
-    /// value instead of collapsing to 0 until a gesture seeds it.
+    /// `initial` is returned as-is when the store has no entry for the
+    /// id yet — callers pass the literal snapshot PHP wrote alongside the
+    /// binding, so a wire-fresh id (e.g. right after a re-render minted a
+    /// new SharedValue) renders at its initial value instead of
+    /// collapsing to 0 until a gesture seeds it. That snapshot is
+    /// `SharedValue::value()`, which has already run the formula chain,
+    /// so the chain is not applied to it a second time.
     ///
     /// Examples:
     ///   `__sv:42`                              → values[42]
@@ -58,7 +60,7 @@ final class SharedValueStore: ObservableObject {
 
         let idStr = String(first.dropFirst(5))  // strip "__sv:"
         guard let id = Int(idStr) else { return nil }
-        var v = values[id] ?? initial
+        guard var v = values[id] else { return initial }
 
         for step in parts.dropFirst() {
             let segments = step.split(separator: ":").map { String($0) }

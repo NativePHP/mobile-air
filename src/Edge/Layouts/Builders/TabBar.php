@@ -372,9 +372,17 @@ class TabBar
             return $this;
         }
 
-        // Respect an explicit choice: when this bar was reconstructed from
-        // an inline `<native:bottom-nav>` and the blade already marks a tab
-        // `active`, the dev decided — don't second-guess with URL matching.
+        // Respect an explicit choice: a builder tab marked `->active()`, or
+        // an inline `<native:bottom-nav>` item the blade marks `active` —
+        // the dev decided, so don't second-guess with URL matching.
+        $explicit = array_filter($this->tabs, fn (Tab $tab) => $tab->isExplicitlyActive());
+        if ($explicit !== []) {
+            foreach ($this->tabs as $tab) {
+                $tab->setActive($tab->isExplicitlyActive());
+            }
+
+            return $this;
+        }
         foreach ($this->prebuiltTabElements as $item) {
             if ($item->isActive()) {
                 return $this;
@@ -408,6 +416,51 @@ class TabBar
 
         if ($bestTab !== null) {
             $bestTab->setActive(true);
+        }
+
+        return $this;
+    }
+
+    /**
+     * Apply imperative state from a screen's $this->setTabBar([...]) call.
+     * Keys mirror the builder methods; a null value is ignored. The
+     * per-screen keys `hidden` and `highlight` are folded into the
+     * screen's TabBarOptions by NativeComponent instead.
+     */
+    public function mergeState(array $state): self
+    {
+        if (isset($state['activeColor'])) {
+            $this->activeColor = $state['activeColor'];
+        }
+        if (isset($state['backgroundColor'])) {
+            $this->backgroundColor = $state['backgroundColor'];
+        }
+        if (isset($state['textColor'])) {
+            $this->textColor = $state['textColor'];
+        }
+        if (isset($state['font'])) {
+            $this->font = $state['font'];
+        }
+        if (isset($state['labelVisibility'])) {
+            $this->labelVisibility = $state['labelVisibility'];
+        }
+        if (isset($state['labelMaxLines'])) {
+            $this->labelMaxLines((int) $state['labelMaxLines']);
+        }
+        if (isset($state['labelMinScale'])) {
+            $this->labelMinScale((float) $state['labelMinScale']);
+        }
+        if (isset($state['dark'])) {
+            $this->dark = (bool) $state['dark'];
+        }
+        if (isset($state['minimizeOnScroll'])) {
+            $this->minimizeOnScroll = (bool) $state['minimizeOnScroll'];
+        }
+        if (isset($state['edgeBlur'])) {
+            $this->edgeBlur($state['edgeBlur']);
+        }
+        if (isset($state['hideOnPush'])) {
+            $this->hideOnPush = (bool) $state['hideOnPush'];
         }
 
         return $this;
