@@ -13,6 +13,17 @@ object SizeMode {
 }
 
 /**
+ * `flex_basis_mode` on the wire: 0 = unset (auto), 1 = set. Not a [SizeMode]
+ * (whose FIXED is 0, the same as unset). FlexContainer.swift reads it the
+ * same way, which is how Tailwind's `flex-1` (basis 0, set) differs from no
+ * basis at all.
+ */
+object FlexBasisMode {
+    const val AUTO = 0
+    const val SET  = 1
+}
+
+/**
  * Event types — must match nativephp_ui.h
  */
 object EventType {
@@ -475,7 +486,7 @@ fun NodeLayout.applying(d: org.json.JSONObject): NodeLayout {
         minWidth = f("min_width", minWidth), minHeight = f("min_height", minHeight),
         maxWidth = f("max_width", maxWidth), maxHeight = f("max_height", maxHeight),
         flexBasis = f("flex_basis", flexBasis),
-        flexBasisMode = if (d.has("flex_basis")) SizeMode.FIXED else flexBasisMode,
+        flexBasisMode = if (d.has("flex_basis")) FlexBasisMode.SET else flexBasisMode,
         flexWrap = i("flex_wrap", flexWrap), flexDirection = i("flex_direction", flexDirection),
         positionType = i("position_type", positionType),
         positionTop = pos[0], positionRight = pos[1], positionBottom = pos[2], positionLeft = pos[3],
