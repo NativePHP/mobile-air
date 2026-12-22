@@ -623,6 +623,21 @@ class TestableComponent
     }
 
     /**
+     * Move a shared value to where a finger, a scroll or a motion would have
+     * brought it, which runs what watches it with `onChange()`:
+     *
+     *     $screen->moveValue($screen->get('drag'), 130)->assertSee('Release to archive');
+     */
+    public function moveValue(SharedValue $value, float $to): static
+    {
+        foreach ($value->moveTo($to) as $token => $changed) {
+            $this->emitNative(SharedValue::CHANGED_EVENT, ['token' => $token, 'value' => $changed]);
+        }
+
+        return $this;
+    }
+
+    /**
      * Let time pass with no input, then take the turn the runloop takes
      * when it wakes on its own: runloop extensions tick (timers of theirs
      * that are now due run out), and the screen draws a frame.

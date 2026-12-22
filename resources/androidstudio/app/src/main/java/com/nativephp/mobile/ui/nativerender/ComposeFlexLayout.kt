@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
@@ -37,6 +38,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.round
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
@@ -523,6 +525,29 @@ private class RowLayoutChoice {
  */
 val LocalAnimateLayoutChildren = staticCompositionLocalOf { false }
 
+/** The props of that node, for its `layout-duration`, `-easing` and `-delay`. */
+internal val LocalLayoutTiming = staticCompositionLocalOf<GenericProps?> { null }
+
+/** How long after a change the children start to move. */
+fun layoutDelay(props: GenericProps): Int = props.getFloat("layout_delay", 0f).toInt().coerceAtLeast(0)
+
+/**
+ * How a child of a container with `animate-layout` slides to its new place: a
+ * spring close to iOS's, or what the container's `layout-duration` and
+ * `layout-easing` ask for. For a list's `animateItem()` too.
+ */
+fun layoutPlacementSpec(props: GenericProps): FiniteAnimationSpec<IntOffset> {
+    val easing = SharedValueEasing.named("layout_easing", props)
+    return when {
+        easing != null -> tween(
+            durationMillis = props.getFloat("layout_duration", 300f).toInt().coerceAtLeast(0),
+            delayMillis = layoutDelay(props),
+            easing = easing.forCompose(),
+        )
+        else -> LayoutPlacementSpec
+    }
+}
+
 /**
  * Motion state for the children of one container with `animate-layout`,
  * kept by node id and type rather than in each child's composition. The
@@ -535,6 +560,7 @@ private class LayoutAnimationState(val scope: CoroutineScope) {
      *  hasn't seen before is new and fades in. Not state: flipping it must
      *  not recompose the container. */
     var settled = false
+    var timing: GenericProps? = null
     val children = HashMap<Pair<Int, String>, ChildMotion>()
 
     fun motion(node: NativeUINode): ChildMotion =
@@ -547,7 +573,8 @@ private class LayoutAnimationState(val scope: CoroutineScope) {
         children.keys.retainAll(present)
         for (motion in children.values) {
             if (motion.alpha.targetValue < 1f) {
-                scope.launch { motion.alpha.animateTo(1f, tween(durationMillis = 220)) }
+                val delay = timing?.let(::layoutDelay) ?: 0
+                scope.launch { motion.alpha.animateTo(1f, tween(durationMillis = 220, delayMillis = delay)) }
             }
         }
     }
@@ -559,12 +586,16 @@ private class ChildMotion(appearing: Boolean) {
     /** Where the container placed the child last, before the offset below. */
     val target = mutableStateOf<IntOffset?>(null)
     var placement: Animatable<IntOffset, AnimationVector2D>? = null
+
+    /** Where it is on its way to, or about to be. */
+    var heading: IntOffset? = null
 }
 
 @Composable
 private fun rememberLayoutAnimation(childNodes: List<NativeUINode>): LayoutAnimationState {
     val scope = rememberCoroutineScope()
     val state = remember { LayoutAnimationState(scope) }
+    state.timing = LocalLayoutTiming.current
     SideEffect { state.afterFrame(childNodes) }
     return state
 }
@@ -585,7 +616,7 @@ private fun AnimatedLayoutChild(
         content(Modifier)
         return
     }
-    val animated = Modifier.layoutMotion(animation.motion(node), animation.scope)
+    val animated = Modifier.layoutMotion(animation.motion(node), animation)
     CompositionLocalProvider(LocalAnimateLayoutChildren provides false) {
         content(animated)
     }
@@ -610,14 +641,21 @@ private val LayoutPlacementSpec = spring(
  * Removed children aren't faded out: a plain Column has nothing left to draw
  * once a child is gone. A lazy list's `animateItem()` does fade them.
  */
-private fun Modifier.layoutMotion(motion: ChildMotion, scope: CoroutineScope): Modifier = this
+private fun Modifier.layoutMotion(motion: ChildMotion, animation: LayoutAnimationState): Modifier = this
     .onPlaced { motion.target.value = it.positionInParent().round() }
     .offset {
         val now = motion.target.value ?: return@offset IntOffset.Zero
         val anim = motion.placement
             ?: Animatable(now, IntOffset.VectorConverter).also { motion.placement = it }
-        if (anim.targetValue != now) {
-            scope.launch { anim.animateTo(now, LayoutPlacementSpec) }
+        if ((motion.heading ?: anim.targetValue) != now) {
+            motion.heading = now
+            val timing = animation.timing
+            animation.scope.launch {
+                if (timing == null) return@launch run { anim.animateTo(now, LayoutPlacementSpec) }
+                // The easing brings its own delay.
+                if (!timing.has("layout_easing")) delay(layoutDelay(timing).toLong())
+                anim.animateTo(now, layoutPlacementSpec(timing))
+            }
         }
         anim.value - now
     }

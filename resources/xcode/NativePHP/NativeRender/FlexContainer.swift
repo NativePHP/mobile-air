@@ -53,7 +53,7 @@ enum PositionType {
     static let absolute = 1
 }
 
-enum Overflow {
+enum NodeOverflow {
     static let visible = 0
     static let hidden = 1
     static let scroll = 2

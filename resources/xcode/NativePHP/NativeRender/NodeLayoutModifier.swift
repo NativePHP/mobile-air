@@ -16,16 +16,21 @@ struct NodeLayoutModifier: ViewModifier {
     /// that keep state (`NativeUINode.keepsState`) need that; others save a
     /// layer.
     var alwaysPads = true
-    /// Set for a node with a `width` or `height` bound to a shared value.
+    /// Set for a node with a `width`, a `height` or padding bound to a shared value.
     var boundProps: GenericProps?
 
-    /// Used for a node with a bound size (see `ResolvedNodeView.laidOut`).
-    /// Its content is cut off at the size, so a box that closes takes what
-    /// is in it along.
+    /// Used for a node with a bound size or padding (see
+    /// `ResolvedNodeView.laidOut`). Its content is cut off at the size, so a
+    /// box that closes takes what is in it along.
+    @ViewBuilder
     func body(content: Content) -> some View {
-        apply(to: content)
-            .clipped()
-            .allowsHitTesting(boundWidth != 0 && boundHeight != 0)
+        if boundWidth == nil, boundHeight == nil {
+            apply(to: content)
+        } else {
+            apply(to: content)
+                .clipped()
+                .allowsHitTesting(boundWidth != 0 && boundHeight != 0)
+        }
     }
 
     private var boundWidth: CGFloat? { bound("width") }
@@ -35,6 +40,12 @@ struct NodeLayoutModifier: ViewModifier {
         guard let boundProps else { return nil }
         let initial = CGFloat((prop == "width" ? layout?.width : layout?.height) ?? 0)
         return SharedValueStore.shared.bound(prop, in: boundProps, initial: initial).map { max(0, $0) }
+    }
+
+    private func padding(_ side: String, _ literal: Float?) -> CGFloat {
+        let literal = CGFloat(literal ?? 0)
+        guard let boundProps else { return literal }
+        return SharedValueStore.shared.bound("padding-\(side)", in: boundProps, initial: literal).map { max(0, $0) } ?? literal
     }
 
     /// The same layers as `body`, put straight onto `content`.
@@ -48,12 +59,12 @@ struct NodeLayoutModifier: ViewModifier {
             // Combined into a single EdgeInsets-based call so each NodeView
             // adds one _PaddingLayout to the SwiftUI graph instead of four,
             // and none when there's no padding (see `alwaysPads`).
-            .nodeModifier(if: alwaysPads || hasPadding) {
+            .nodeModifier(if: alwaysPads || hasPadding || boundProps != nil) {
                 $0.padding(EdgeInsets(
-                    top: CGFloat(layout?.paddingTop ?? 0),
-                    leading: CGFloat(layout?.paddingLeft ?? 0),
-                    bottom: CGFloat(layout?.paddingBottom ?? 0),
-                    trailing: CGFloat(layout?.paddingRight ?? 0)
+                    top: padding("top", layout?.paddingTop),
+                    leading: padding("left", layout?.paddingLeft),
+                    bottom: padding("bottom", layout?.paddingBottom),
+                    trailing: padding("right", layout?.paddingRight)
                 ))
             }
             // Apply size constraints — single .frame() to avoid stacking proposal issues.
@@ -186,4 +197,58 @@ struct NodeLayoutModifier: ViewModifier {
     }
 
 
+}
+
+// MARK: - Bound margins
+
+/// Moves a node's margins along with the shared values bound to them. Its
+/// container has already set the ones PHP sent aside, so this adds what they
+/// have changed by since.
+struct NodeMarginModifier: ViewModifier {
+    static let props = ["margin-top_sv", "margin-right_sv", "margin-bottom_sv", "margin-left_sv"]
+
+    let layout: NodeLayout?
+    let props: GenericProps
+
+    func body(content: Content) -> some View {
+        content.padding(EdgeInsets(
+            top: change("margin-top", layout?.marginTop),
+            leading: change("margin-left", layout?.marginLeft),
+            bottom: change("margin-bottom", layout?.marginBottom),
+            trailing: change("margin-right", layout?.marginRight)
+        ))
+    }
+
+    private func change(_ prop: String, _ literal: Float?) -> CGFloat {
+        let literal = CGFloat(literal ?? 0)
+        return (SharedValueStore.shared.bound(prop, in: props, initial: literal) ?? literal) - literal
+    }
+}
+
+// MARK: - Measuring
+
+/// Has the shared values a node names with `measure-width`, `-height`, `-x`
+/// and `-y` follow its size, before its transforms, and its place on the
+/// screen, in points.
+///
+/// Android twin: `nodeMeasure` in `ui/nativerender/NodeModifiers.kt`.
+struct NodeMeasureModifier: ViewModifier {
+    private let ids: [Int]
+
+    /// nil for a node that names none.
+    init?(props: GenericProps) {
+        ids = ["measure_width", "measure_height", "measure_x", "measure_y"].map { props.getInt($0) }
+        if ids.allSatisfy({ $0 <= 0 }) { return nil }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGRect.self) { [placed = ids[2] > 0 || ids[3] > 0] geometry in
+                CGRect(origin: placed ? geometry.frame(in: .global).origin : .zero, size: geometry.size)
+            } action: { frame in
+                for (id, number) in zip(ids, [frame.width, frame.height, frame.minX, frame.minY]) where id > 0 {
+                    SharedValueStore.shared.set(number, for: id)
+                }
+            }
+    }
 }

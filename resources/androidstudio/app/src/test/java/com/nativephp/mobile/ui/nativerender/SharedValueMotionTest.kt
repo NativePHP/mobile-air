@@ -135,6 +135,52 @@ class SharedValueMotionTest {
     }
 
     @Test
+    fun decaySpringsBackFromItsLimit() {
+        val motion = parse(decay().put("max", 300).put("velocity", 1000).put("rubberBand", true))!!
+        // Past the limit 0.458 s in, and back on it at rest.
+        assertValues(listOf(275.24, 311.95, 301.42), motion.valuesEvery(0.4, 1) + motion.valuesEvery(0.6, 1) + motion.valuesEvery(0.9, 1))
+
+        val run = SharedValueRun(motion, 0.0)
+        assertTrue(run.advance(3.0))
+        assertEquals(300.0, run.value, 0.0)
+        assertEquals(300.0, motion.restingPoint(0.0), 0.0)
+    }
+
+    @Test
+    fun decaySpringsBackFromWhereItIsPastALimit() {
+        val run = SharedValueRun(parse(decay().put("min", 0).put("rubberBand", true))!!, -50.0)
+        assertFalse(run.advance(0.0))
+        assertEquals(-50.0, run.value, 0.0)
+        assertFalse(run.advance(0.1))
+        assertTrue(run.value > -50 && run.value < 0)
+        assertTrue(run.advance(3.0))
+        assertEquals(0.0, run.value, 0.0)
+    }
+
+    @Test
+    fun springEndsAtItsTargetWithoutOvershoot() {
+        val run = SharedValueRun(parse(spring(100.0).put("damping", 5).put("overshoot", false))!!, 0.0)
+        var highest = 0.0
+        var frames = 0
+        while (!run.advance(1.0 / 60) && frames < 600) {
+            highest = maxOf(highest, run.value)
+            frames++
+        }
+
+        assertTrue(frames in 1..30)
+        assertTrue(highest < 100)
+        assertEquals(100.0, run.value, 0.0)
+        assertEquals(0.0, run.velocity, 0.0)
+    }
+
+    @Test
+    fun knowsAMotionThatPlaysWithoutAnimationsToo() {
+        val steps = "steps" to JSONArray(listOf(timing(1.0, 5)))
+        assertTrue(SharedValueMotion.parse(mapOf(steps, "essential" to true))!!.essential)
+        assertFalse(SharedValueMotion.parse(mapOf(steps))!!.essential)
+    }
+
+    @Test
     fun aValueAtRestHasNothingToDecay() {
         val run = SharedValueRun(parse(decay())!!, 7.0)
 

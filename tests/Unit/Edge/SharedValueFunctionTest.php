@@ -372,3 +372,121 @@ it('sets the value under a formula, as a drag bound to it does', function () {
 
     expect([$x->value(), $doubled->value(), $doubled->assignedValue()])->toBe([5.0, 10.0, 5.0]);
 });
+
+// ── As PHP would work it out ────────────────────────
+
+abstract class SharedCurveBase
+{
+    public const SHARE = 2;
+
+    public static function late(float $v): float
+    {
+        return $v * static::SHARE;
+    }
+
+    public function own(): Closure
+    {
+        return fn (float $v) => $this->curve($v);
+    }
+
+    public static function lateClosure(): Closure
+    {
+        return static fn (float $v) => $v * static::SHARE;
+    }
+
+    private function curve(float $v): float
+    {
+        return $v * 2;
+    }
+}
+
+final class SharedCurveChild extends SharedCurveBase
+{
+    public const SHARE = 5;
+
+    private function curve(float $v): float
+    {
+        return $v * 5;
+    }
+}
+
+function sharedHalf(int $n): float
+{
+    return $n / 2;
+}
+
+it('gives what PHP gives', function (Closure $function) {
+    foreach ([0.0, 0.37, -0.61, 1.0, 7.3, -11.9, 391.6] as $at) {
+        $real = @$function($at);
+
+        expect(SharedValue::make($at)->map($function)->value())->toEqualWithDelta((float) $real, 1e-9);
+    }
+})->with([
+    'an assignment after and' => [function (float $x) {
+        $x > 100 and $x = 100;
+
+        return $x;
+    }],
+    'an assignment after ||' => [function (float $x) {
+        $x < 1 || ($x = $x * 3);
+
+        return $x;
+    }],
+    'an int parameter' => [fn (int $x) => $x * 2],
+    'an int result' => [fn (float $x): int => $x * 1.5],
+    'a bool result' => [fn (float $x): bool => $x],
+    'an int parameter of a helper' => [fn (float $x) => sharedHalf($x)],
+    'late static binding' => [fn (float $x) => SharedCurveChild::late($x)],
+    'late static binding in a closure' => [SharedCurveChild::lateClosure()],
+    'a private method that a child has too' => [(new SharedCurveChild)->own()],
+    'match (true) on a number' => [fn (float $x) => match (true) {
+        $x => 5, default => 6
+    }],
+]);
+
+it('tells functions on one line apart by the values of the device', function () {
+    $x = SharedValue::make(10);
+    [$sum, $difference] = [SharedValue::derive(fn () => $x->value() + SharedValue::keyboard()->value()), SharedValue::derive(fn () => $x->value() - SharedValue::keyboard()->value())];
+
+    expect((string) $sum)->toEndWith('|add|finite')->and((string) $difference)->toEndWith('|sub|finite');
+});
+
+it('refuses a result or a number that is something else', function (Closure $function, string $why) {
+    expect(fn () => SharedValue::make(1)->map($function))->toThrow(InvalidArgumentException::class, $why);
+})->with([
+    'an array' => [fn (float $x) => [$x], 'a value of type array'],
+    'nothing' => [fn (float $x) => null, 'a value of type null'],
+    'text' => [fn (float $x) => 'abc', 'a value of type string'],
+]);
+
+it('refuses a SharedValue where its number is meant', function (Closure $make) {
+    expect(fn () => $make(SharedValue::make(2)))->toThrow(InvalidArgumentException::class, 'read it with `->value()`');
+})->with([
+    'compared' => [fn (Shared $y) => SharedValue::derive(fn () => $y > 3 ? 1 : 0)],
+    'as the result' => [fn (Shared $y) => SharedValue::derive(fn () => $y)],
+    'as a condition' => [fn (Shared $y) => SharedValue::derive(fn () => $y ? 1 : 0)],
+    'in max()' => [fn (Shared $y) => SharedValue::derive(fn () => max($y, 3))],
+]);
+
+it('can ask whether there is a SharedValue', function () {
+    $y = SharedValue::make(2);
+
+    expect(SharedValue::derive(fn () => $y === null ? 0 : $y->value() * 2)->value())->toBe(4.0);
+});
+
+it('makes 0 of a constant that is not finite', function () {
+    expect(SharedValue::make(1)->map(fn (float $x) => log(0))->value())->toBe(0.0)
+        ->and(SharedValue::make(1)->map(fn (float $x) => sqrt(-4) + 1)->value())->toBe(0.0);
+});
+
+it('refuses ifs that would take forever to go through', function () {
+    $source = '<?php return function (float $v) {'.str_repeat('if ($v > 1) { if ($v > 2) { return $v; } $v += 1; }', 24).' return $v; };';
+    $file = tempnam(sys_get_temp_dir(), 'sv').'.php';
+    file_put_contents($file, $source);
+
+    try {
+        expect(fn () => SharedValue::make(1)->map(require $file))->toThrow(InvalidArgumentException::class, 'this many `if`s');
+    } finally {
+        unlink($file);
+    }
+});

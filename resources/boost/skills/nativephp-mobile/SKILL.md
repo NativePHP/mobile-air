@@ -301,17 +301,42 @@ public function render(): View
 </native:gesture-area>
 ```
 
-- **Props that follow one**: `translate-x`, `translate-y`, `scale`, `scale-x`, `scale-y`, `rotate`, `rotate-x`,
-  `rotate-y`, `opacity`, `width`, `height`, `border-radius`; `bg`, `color` and `border-color` take a colour from
-  `interpolateColors()`.
-- **Ready-made formulas**: `interpolate([0, 200], [1, 0])`, `interpolateColors([0, 200], ['transparent', 'slate-900'])`,
+- **Props that follow one**: `translate-x/y`, `scale`, `scale-x/y`, `rotate`, `rotate-x/y`, `skew-x/y`, `opacity`,
+  `blur`, `elevation`, `glow-radius`, `glow-opacity`, `width`, `height`, `padding` and `margin` (each side too), `gap`,
+  `border-width`, `border-radius` (each corner too: `border-radius-top-left`), `font-size`, `letter-spacing` (in em).
+  `bg`, `color`, `border-color`, `glow-color` and `gradient-from/via/to` take a colour from `interpolateColors()`.
+  `transform-origin="top-left"` says what an element scales and turns around, `perspective="400"` how deep `rotate-x/y`
+  look. Prefer transforms and opacity: the ones that change a size lay out the screen again on every frame.
+- **Live numbers**: `:text="$total->text(decimals: 2, prefix: '$', separator: ',')"`, or `$elapsed->time()` for `4:05`.
+- **Lines and shapes**: `<native:path d="M4 12l5 5L20 6" view-box="0 0 24 24" stroke="emerald-500" />`. `:trim-end="$x"`
+  draws it, `:dash-offset` marches its dashes, `:d="$x->interpolatePaths([0, 1], [$menu, $cross])"` morphs it, and
+  `$x->along($d)` gives an `x`, `y` and `angle` to move something along it (in the units of the path).
+- **Sizes PHP can't know**: `:measure-height="$tall"` (or `-width`, `-x`, `-y`) writes an element's size to a value. An
+  accordion is `:height="$open->multiply($tall)" class="overflow-hidden"` around it.
+- **Device values**: `SharedValue::keyboard()`, `tiltX()`, `tiltY()`, `clock()` (seconds, for endless movement) and
+  `sensor('gravity', 'x')` (also `accelerometer`, `gyroscope`, `magnetic-field`, `rotation`). PHP can't set them.
+- **Scrolling**: `:scroll-y="$y"` follows a scroll view or list, and `$y->spring(to: 0)` scrolls it.
+- **Coming and going**: `enter="fade-up"` and `exit="zoom"` on an element, with `enter-duration`, `enter-delay` and
+  `enter-easing`; `stagger="60"` or `skip-enter` on its container; `@entered="method"`. Your own look is an array:
+  `:enter="['opacity' => 0, 'rotate' => -8]"`. `animate-layout` on a container moves its children to new places, with
+  `layout-duration` and `layout-easing`. Children in a loop need a `native:key`.
+- **Ready-made formulas**: `interpolate([0, 200], [1, 0])`, `interpolateColors([0, 200], ['transparent', 'slate-900'])`
+  (a third argument of `'oklab'` or `'hsv'` keeps the colours in between bright),
   `clamp()`, `add()`, `subtract()`, `multiply()`, `divide()`, `min()`, `max()`. They chain, and the last six also take
-  another `SharedValue`.
+  another `SharedValue`. `interpolate()` stops at its first and last output, unless you pass `extend: true`.
 - **Your own function**: `$x->map(fn (float $x) => ...)` for one value, `SharedValue::derive(fn () => ...)` for several,
   read with `->value()`. For a colour, use `$x->map(...)->interpolateColors(...)`.
 - **Motions from PHP**: `timing(to: 200, ms: 300)`, `spring(to: 0)`, `decay()`, `sequence()`, or `animate()` with a
   `Motion` for delays and repeats. The call returns at once; `finished: fn () => ...` runs when the motion reaches its
-  end, not when something cuts it short. Move the value itself, never a formula made from it.
+  end, not when something cuts it short. Move the value itself, never a formula made from it. One that repeats forever
+  stops when the screen that started it closes.
+- **How a motion feels**: `spring(to: 0, ms: 400, bounce: 0.3)` in place of stiffness and damping, `overshoot: false`
+  to stop dead at the target, `decay(min: 0, max: 300, rubberBand: true)` to spring back from the ends.
+  `Motion::...->essential()` also plays when the user has asked for less motion; use it only if the movement itself
+  tells them something.
+- **PHP when a value changes**: `$x->map(fn (float $x) => $x > 120)->onChange(fn (bool $armed) => $this->armed = $armed)`
+  in `mount()`. Watch something that changes seldom, like this, not the position itself: each change runs a handler
+  and renders the screen. It ends with the screen, or with `onChange(null)` on the same formula.
 - `->value()` in a handler is what PHP last set or animated to, not where a finger has moved it. Take the released
   position from the arguments of `@dragEnd`.
 
@@ -324,7 +349,8 @@ source, so it can only do sums:
 - Loops, strings, collections, models, facades and changes to state throw an `InvalidArgumentException` that names the
   line. Work those out first and use the result: `$width` or `$this->width` is read once, when `map()` is called, while a
   `SharedValue` read with `->value()` keeps moving.
-- It must return a number on every path. Numbers are floats, and dividing by 0 gives 0 instead of throwing.
+- It must return a number on every path. Numbers are floats, and dividing by 0 gives 0 instead of throwing. Whole
+  numbers and floats count as the same type, so `1.0 === 1` is true.
 - Write one function per line. Two on the same line can throw because they can't be told apart.
 
 ## Performance

@@ -34,7 +34,7 @@ final class Program
     /** @var array<int, SharedValue> Every value it reads, by id. */
     private array $values = [];
 
-    /** @var array<string, int> How often each expression is used. */
+    /** @var array<string, int> How often each expression is used. Empty when none can be used twice. */
     private array $uses = [];
 
     /** @var array<string, int> The slot of each one that is kept for later. */
@@ -42,7 +42,10 @@ final class Program
 
     public function __construct(Expression $expression)
     {
-        $this->count($expression);
+        if ($expression->joins) {
+            $this->count($expression);
+        }
+
         $this->write($expression);
 
         if (count($this->steps) > self::MAX_STEPS) {
@@ -52,17 +55,20 @@ final class Program
 
     private function count(Expression $expression): void
     {
-        $this->uses[$expression->key] = ($this->uses[$expression->key] ?? 0) + 1;
+        $key = $expression->key();
+        $this->uses[$key] = ($this->uses[$key] ?? 0) + 1;
 
-        if ($this->uses[$expression->key] === 1) {
+        if ($this->uses[$key] === 1) {
             array_map($this->count(...), $expression->args);
         }
     }
 
     private function write(Expression $expression): void
     {
-        if (isset($this->slots[$expression->key])) {
-            $this->steps[] = ['get', $this->slots[$expression->key]];
+        $key = $this->uses === [] ? null : $expression->key();
+
+        if ($key !== null && isset($this->slots[$key])) {
+            $this->steps[] = ['get', $this->slots[$key]];
 
             return;
         }
@@ -91,8 +97,8 @@ final class Program
 
         $this->steps[] = [$expression->op, $number ?? $expression->data];
 
-        if ($this->uses[$expression->key] > 1 && $expression->op !== 'number') {
-            $this->steps[] = ['let', $this->slots[$expression->key] = count($this->slots)];
+        if ($key !== null && $this->uses[$key] > 1 && $expression->op !== 'number') {
+            $this->steps[] = ['let', $this->slots[$key] = count($this->slots)];
         }
     }
 
@@ -152,7 +158,7 @@ final class Program
 
         return implode('|', array_map(fn (array $step) => match ($step[0]) {
             'value' => '__sv:'.$step[1]->id.($several ? ':'.self::written($step[1]->value()) : ''),
-            'interp' => 'interp:'.implode(',', array_map(self::written(...), $step[1][0])).':'.implode(',', array_map(self::written(...), $step[1][1])),
+            'interp' => 'interp:'.implode(',', array_map(self::written(...), $step[1][0])).':'.implode(',', array_map(self::written(...), $step[1][1])).($step[1][2] === null ? '' : ':'.$step[1][2]),
             'clamp' => 'clamp:'.implode(',', array_map(self::written(...), $step[1])),
             default => $step[0].($step[1] === null ? '' : ':'.self::written($step[1])),
         }, $this->steps));
@@ -161,7 +167,7 @@ final class Program
     /** As short as it goes without losing any of it. */
     private static function written(float $number): string
     {
-        return json_encode($number, JSON_THROW_ON_ERROR);
+        return is_finite($number) ? json_encode($number, JSON_THROW_ON_ERROR) : '0';
     }
 
     /** One step on numbers that don't move. */
@@ -212,20 +218,23 @@ final class Program
         };
     }
 
-    private static function interpolate(float $v, array $input, array $output): float
+    private static function interpolate(float $v, array $input, array $output, ?string $extend): float
     {
+        $last = count($input) - 1;
+
+        // The two stops it lies between, or that it carries on the line of.
         if ($v <= $input[0]) {
-            return $output[0];
+            $i = $extend === 'below' || $extend === 'both' ? 1 : 0;
+        } elseif ($v > $input[$last]) {
+            $i = $extend === 'above' || $extend === 'both' ? $last : $last + 1;
+        } else {
+            for ($i = 1; $v > $input[$i]; $i++);
         }
 
-        for ($i = 1; $i < count($input); $i++) {
-            if ($v <= $input[$i]) {
-                $t = ($v - $input[$i - 1]) / ($input[$i] - $input[$i - 1]);
-
-                return $output[$i - 1] + $t * ($output[$i] - $output[$i - 1]);
-            }
+        if ($i === 0 || $i > $last || $input[$i] === $input[$i - 1]) {
+            return $output[$i === 0 || ($i === 1 && $v <= $input[0]) ? 0 : min($i, $last)];
         }
 
-        return $output[count($output) - 1];
+        return $output[$i - 1] + ($v - $input[$i - 1]) / ($input[$i] - $input[$i - 1]) * ($output[$i] - $output[$i - 1]);
     }
 }

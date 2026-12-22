@@ -14,7 +14,7 @@ struct NodeStyleModifier: ViewModifier {
     /// only `glass`, but easy to extend.
     let nodeType: String
     /// `overflow-hidden`: cuts the content off at the edges without a radius too.
-    let clipsOverflow: Bool
+    var clipsOverflow = false
     /// Which of the layers below the node uses. A layer outside the set
     /// isn't built at all.
     let decorations: NodeDecorations
@@ -82,7 +82,7 @@ struct NodeStyleModifier: ViewModifier {
             // gain or lose a border without anything under it being rebuilt.
             .nodeModifier(if: decorations.contains(.border)) {
                 $0.overlay {
-                    if (style?.borderWidth ?? 0) > 0 {
+                    if borderWidth > 0 {
                         borderOverlay(dark: dark, radius: radius)
                     }
                 }
@@ -101,13 +101,14 @@ struct NodeStyleModifier: ViewModifier {
                 $0.modifier(GlowShadowModifier(
                     color: glowColor,
                     radius: glowRadius,
-                    opacity: glowOpacity
+                    opacity: glowOpacity,
+                    isBound: props.has("glow_radius_sv") || props.has("glow_opacity_sv")
                 ))
             }
             // Tailwind `blur-*` — Gaussian softens the node's own pixels
             // (page-bg orbs). Props-bag radius in points.
             .nodeModifier(if: decorations.contains(.blur)) {
-                $0.modifier(BlurFilterModifier(radius: blurRadius))
+                $0.modifier(BlurFilterModifier(radius: blurRadius, isBound: props.has("blur_sv")))
             }
             .nodeModifier(if: decorations.contains(.opacity)) {
                 $0.opacity(opacity)
@@ -158,11 +159,16 @@ struct NodeStyleModifier: ViewModifier {
         let raw = darkRaw.isEmpty ? props.getString("gradient_stops", default: "") : darkRaw
         guard !raw.isEmpty else { return nil }
 
-        let colors = raw
-            .split(separator: ",")
-            .map { colorFromARGB(ColorParser.parse(String($0))) }
+        var stops = raw.split(separator: ",").map { ColorParser.parse(String($0)) }
+        guard stops.count >= 2 else { return nil }
 
-        guard colors.count >= 2 else { return nil }
+        for (prop, index) in [("gradient_from", 0), ("gradient_via", 1), ("gradient_to", stops.count - 1)]
+        where prop != "gradient_via" || stops.count == 3 {
+            if let bound = SharedValueStore.shared.boundColor(prop, in: props, initial: stops[index]) {
+                stops[index] = bound
+            }
+        }
+        let colors = stops.map(colorFromARGB)
 
         let dx = CGFloat(props.getFloat("gradient_dx", default: 0))
         let dy = CGFloat(props.getFloat("gradient_dy", default: 1))
@@ -178,6 +184,11 @@ struct NodeStyleModifier: ViewModifier {
     }
 
     // MARK: - Corner Radius
+
+    /// A prop that a shared value can be bound to.
+    private func number(_ prop: String) -> CGFloat {
+        SharedValueStore.shared.bound(prop, in: props) ?? CGFloat(props.getFloat(prop, default: 0))
+    }
 
     private var cornerRadius: CGFloat {
         if let bound = SharedValueStore.shared.bound("border-radius", in: props, initial: CGFloat(style?.borderRadius ?? 0)) {
@@ -207,19 +218,24 @@ struct NodeStyleModifier: ViewModifier {
         guard props.has("radius_tl") else { return nil }
 
         return RectangleCornerRadii(
-            topLeading: CGFloat(props.getFloat("radius_tl", default: 0)),
-            bottomLeading: CGFloat(props.getFloat("radius_bl", default: 0)),
-            bottomTrailing: CGFloat(props.getFloat("radius_br", default: 0)),
-            topTrailing: CGFloat(props.getFloat("radius_tr", default: 0))
+            topLeading: max(0, number("radius_tl")),
+            bottomLeading: max(0, number("radius_bl")),
+            bottomTrailing: max(0, number("radius_br")),
+            topTrailing: max(0, number("radius_tr"))
         )
     }
 
     // MARK: - Border
 
+    private var borderWidth: CGFloat {
+        let width = CGFloat(style?.borderWidth ?? 0)
+        return max(0, SharedValueStore.shared.bound("border-width", in: props, initial: width) ?? width)
+    }
+
     /// Only built for a node with a border width (see `body`).
     @ViewBuilder
     private func borderOverlay(dark: Bool, radius: CGFloat) -> some View {
-        let width = CGFloat(style?.borderWidth ?? 0)
+        let width = borderWidth
         let darkBorder = dark ? props.getColor("dark_border_color", default: 0) : 0
         let argb = SharedValueStore.shared.boundColor("border-color", in: props, initial: style?.borderColor ?? 0)
             ?? (darkBorder != 0 ? darkBorder : (style?.borderColor ?? 0))
@@ -245,18 +261,14 @@ struct NodeStyleModifier: ViewModifier {
     // MARK: - Shadow
 
     private var shadowRadius: CGFloat {
-        guard let s = style, s.elevation > 0 else { return 0 }
-        return CGFloat(s.elevation)
+        let elevation = CGFloat(style?.elevation ?? 0)
+        return max(0, SharedValueStore.shared.bound("elevation", in: props, initial: elevation) ?? elevation)
     }
 
-    private var shadowY: CGFloat {
-        guard let s = style, s.elevation > 0 else { return 0 }
-        return CGFloat(s.elevation / 2)
-    }
+    private var shadowY: CGFloat { shadowRadius / 2 }
 
     private var shadowColor: Color {
-        guard let s = style, s.elevation > 0 else { return .clear }
-        return .black.opacity(0.25)
+        shadowRadius > 0 ? .black.opacity(0.25) : .clear
     }
 
     // MARK: - Glow
@@ -266,15 +278,15 @@ struct NodeStyleModifier: ViewModifier {
     private var glowColor: Color {
         // default:0 → transparent sentinel; glow is opt-in.
         let argb = props.getColor("glow_color", default: 0)
-        return colorFromARGB(argb)
+        return colorFromARGB(SharedValueStore.shared.boundColor("glow_color", in: props, initial: argb) ?? argb)
     }
 
     private var glowRadius: CGFloat {
-        CGFloat(props.getFloat("glow_radius", default: 0))
+        max(0, number("glow_radius"))
     }
 
     private var glowOpacity: Double {
-        Double(props.getFloat("glow_opacity", default: 0))
+        min(max(0, Double(number("glow_opacity"))), 1)
     }
 
     // MARK: - Blur
@@ -282,7 +294,7 @@ struct NodeStyleModifier: ViewModifier {
     /// Gaussian blur radius from `blur-*` / `blur-[Npx]` / `blur` EDGE prop.
     /// Distinct from glow (halo) and elevation shadow (depth cast).
     private var blurRadius: CGFloat {
-        CGFloat(props.getFloat("blur", default: 0))
+        max(0, number("blur"))
     }
 
     // MARK: - Opacity
@@ -315,10 +327,13 @@ private struct GlowShadowModifier: ViewModifier {
     let color: Color
     let radius: CGFloat
     let opacity: Double
+    /// For a glow that moves: going out must not change the view's
+    /// structure, which would build the content again.
+    let isBound: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if radius > 0, opacity > 0 {
+        if isBound || (radius > 0 && opacity > 0) {
             // Two stacked zero-offset shadows: outer (full radius, softer)
             // and inner (half radius, denser). Both x:0,y:0 so the halo sits
             // centered on the view rather than casting like elevation.
@@ -336,10 +351,12 @@ private struct GlowShadowModifier: ViewModifier {
 /// bounds are unchanged — bloom paints outside the frame like CSS filter.
 private struct BlurFilterModifier: ViewModifier {
     let radius: CGFloat
+    /// As for `GlowShadowModifier`.
+    let isBound: Bool
 
     @ViewBuilder
     func body(content: Content) -> some View {
-        if radius > 0 {
+        if isBound || radius > 0 {
             content.blur(radius: radius)
         } else {
             content

@@ -8,6 +8,7 @@ use LogicException;
 use Native\Mobile\Edge\Functions\Expression;
 use Native\Mobile\Edge\Functions\FunctionCompiler;
 use Native\Mobile\Edge\Functions\Program;
+use ReflectionFunction;
 use WeakReference;
 
 /**
@@ -44,11 +45,15 @@ use WeakReference;
  *     :translate-x="$drag->map(fn (float $x) => $x < 100 ? $x : 100 + sqrt($x - 100) * 4)"
  *
  * These props take one: `translate-x`, `translate-y`, `scale`, `scale-x`,
- * `scale-y`, `rotate`, `rotate-x`, `rotate-y`, `opacity`, `width`, `height`
- * and `border-radius`; and `bg`, `color` and `border-color` take a colour.
+ * `scale-y`, `rotate`, `rotate-x`, `rotate-y`, `skew-x`, `skew-y`, `opacity`,
+ * `width`, `height`, `padding`, `margin`, `gap`, `border-radius`,
+ * `border-width`, `elevation`, `blur`, `glow-radius`, `glow-opacity`,
+ * `font-size` and `letter-spacing`; `bg`, `color`, `border-color`,
+ * `glow-color` and `gradient-from`, `-via` and `-to` take a colour; and
+ * `text` takes one from `text()` or `time()`.
  *
  * Scrolling can drive one too, in points from the start of the content, and
- * so can the device (see `keyboard()`, `tiltX()` and `tiltY()`):
+ * so can the device (see `keyboard()`, `tiltX()`, `sensor()` and `clock()`):
  *
  *     <native:scroll-view :scroll-y="$scroll">
  *
@@ -94,6 +99,13 @@ class SharedValue
      */
     public const FINISHED_EVENT = '__sharedValueFinished';
 
+    /**
+     * What native posts when something `onChange()` watches has changed.
+     *
+     * @internal
+     */
+    public const CHANGED_EVENT = '__sharedValueChanged';
+
     /** Ids of the values the device drives. Keep in step with `SharedValueSources` in Swift and Kotlin. */
     private const KEYBOARD = -1;
 
@@ -101,10 +113,32 @@ class SharedValue
 
     private const TILT_Y = -3;
 
+    private const CLOCK = -4;
+
+    /** Each sensor has the next three ids, in this order. */
+    private const FIRST_SENSOR = -10;
+
+    private const SENSORS = [
+        'accelerometer' => ['x', 'y', 'z'],
+        'gyroscope' => ['x', 'y', 'z'],
+        'gravity' => ['x', 'y', 'z'],
+        'magnetic-field' => ['x', 'y', 'z'],
+        'rotation' => ['yaw', 'pitch', 'roll'],
+    ];
+
     private static int $nextId = 1;
+
+    /** @var array<int, self> The values the device drives, by id: one of each, so that a function finds the same one again. */
+    private static array $device = [];
 
     /** @var array<string, WeakReference<self>> The value each motion with a `finished` callback plays on, by its token. */
     private static array $awaiting = [];
+
+    /** @var array<string, array{value: self, last: float, callback: Closure, owner: WeakReference<NativeComponent>}> What `onChange()` watches, by its token. */
+    private static array $watched = [];
+
+    /** @var array<int, WeakReference<NativeComponent>> The screen that started the endless motion of each value, by id. */
+    private static array $loops = [];
 
     public readonly int $id;
 
@@ -159,7 +193,7 @@ class SharedValue
      */
     public static function keyboard(): self
     {
-        return new self(0.0, id: self::KEYBOARD);
+        return self::device(self::KEYBOARD);
     }
 
     /**
@@ -172,7 +206,7 @@ class SharedValue
      */
     public static function tiltX(): self
     {
-        return new self(0.0, id: self::TILT_X);
+        return self::device(self::TILT_X);
     }
 
     /**
@@ -182,7 +216,52 @@ class SharedValue
      */
     public static function tiltY(): self
     {
-        return new self(0.0, id: self::TILT_Y);
+        return self::device(self::TILT_Y);
+    }
+
+    /**
+     * Seconds that go by, on every frame, from when something on screen first
+     * follows it. For what has no end to move to:
+     *
+     *     :translate-y="SharedValue::clock()->map(fn (float $s) => sin($s * 2) * 8)"
+     *
+     * With Reduce Motion on, or animations removed, it stays at 0.
+     */
+    public static function clock(): self
+    {
+        return self::device(self::CLOCK);
+    }
+
+    /**
+     * One axis of a sensor, which runs while something on screen follows it:
+     *
+     * - `accelerometer`: how the device is being moved, without gravity, in m/s²
+     * - `gyroscope`: how fast it turns, in degrees per second
+     * - `gravity`: which way is down, in m/s²
+     * - `magnetic-field`: in microtesla
+     * - `rotation`: how it is turned, `yaw`, `pitch` and `roll` in degrees
+     *
+     * The first four have an `x` (to the right), a `y` (up) and a `z` (out of
+     * the screen), of the device held upright. For a layer that leans with
+     * the phone, `tiltX()` and `tiltY()` are simpler. See `tiltX()` for when
+     * they move.
+     */
+    public static function sensor(string $sensor, string $axis): self
+    {
+        $axes = self::SENSORS[$sensor]
+            ?? throw new InvalidArgumentException("Unknown sensor [{$sensor}]. Use one of: ".implode(', ', array_keys(self::SENSORS)).'.');
+        $at = array_search($axis, $axes, true);
+
+        if ($at === false) {
+            throw new InvalidArgumentException("The {$sensor} has no [{$axis}]. Use one of: ".implode(', ', $axes).'.');
+        }
+
+        return self::device(self::FIRST_SENSOR - 3 * array_search($sensor, array_keys(self::SENSORS), true) - $at);
+    }
+
+    private static function device(int $id): self
+    {
+        return self::$device[$id] ??= new self(0.0, id: $id);
     }
 
     /**
@@ -239,12 +318,24 @@ class SharedValue
      *     $drag->interpolate([0, 100, 200], [0, 1, 0])   // in, then out again
      *
      * The input stops run in one direction, up or down.
+     *
+     * With `$extend` it goes on past the stops along the same line: `true` on
+     * both sides, or `'below'` the lowest input or `'above'` the highest only.
+     *
+     *     $drag->interpolate([0, 100], [1, 2], extend: 'above')   // 3 at 200, 1 at -100
      */
-    public function interpolate(array $input, array $output): self
+    public function interpolate(array $input, array $output, bool|string $extend = false): self
     {
         [$input, $output] = self::stops('interpolate', $input, array_map(floatval(...), $output));
 
-        return $this->following($this->expression()->interpolate($input, $output));
+        $extend = match ($extend) {
+            false => null,
+            true => 'both',
+            'below', 'above' => $extend,
+            default => throw new InvalidArgumentException("interpolate() can extend 'below', 'above', or with true on both sides."),
+        };
+
+        return $this->following($this->expression()->interpolate($input, $output, $extend));
     }
 
     /**
@@ -253,12 +344,79 @@ class SharedValue
      * `black/50`, `transparent`, `#1E293B`.
      *
      *     :bg="$scroll->interpolateColors([0, 120], ['transparent', 'slate-900'])"
+     *
+     * Half way between two colours far apart, red, green and blue mix to a
+     * grey. `$space` takes another way there: `'oklab'` keeps the brightness
+     * even, and `'hsv'` goes round the colour wheel, through the colours in
+     * between.
      */
-    public function interpolateColors(array $input, array $colors): SharedColor
+    public function interpolateColors(array $input, array $colors, string $space = 'rgb'): SharedColor
     {
+        if (! in_array($space, ['rgb', 'oklab', 'hsv'], true)) {
+            throw new InvalidArgumentException("interpolateColors() mixes in 'rgb', 'oklab' or 'hsv'.");
+        }
+
         [$input, $colors] = self::stops('interpolateColors', $input, array_map(SharedColor::parse(...), $colors));
 
-        return new SharedColor($this, $input, $colors);
+        return SharedColor::through($space, $this, $input, $colors);
+    }
+
+    /**
+     * Turn one path into another, for the `:d` of a `<native:path>`:
+     *
+     *     :d="$open->interpolatePaths([0, 1], [$menu, $cross])"
+     *
+     * Any two shapes will do. Both are open or both end with a `Z`, and one
+     * of several shapes (an `M` for each) goes with another of as many.
+     *
+     * @param  list<string>  $paths  SVG path data
+     */
+    public function interpolatePaths(array $input, array $paths): SharedPath
+    {
+        [$input, $paths] = self::stops('interpolatePaths', $input, array_map(VectorPath::parse(...), $paths));
+
+        return new SharedPath($this, $input, $paths);
+    }
+
+    /**
+     * The place along a line, from its start at `$from` to its end at `$to`,
+     * and which way it goes there:
+     *
+     *     $dot = $progress->along('M0 80 C 40 0, 80 0, 120 80');
+     *
+     *     :translate-x="$dot->x" :translate-y="$dot->y" :rotate="$dot->angle"
+     *
+     * @param  string  $path  SVG path data
+     */
+    public function along(string $path, float $from = 0, float $to = 1): PathFollower
+    {
+        $line = VectorPath::parse($path);
+        $count = max(48, min(240, 12 * strlen($line->commands())));
+        $input = array_map(fn (int $i) => $from + ($to - $from) * $i / ($count - 1), range(0, $count - 1));
+        $places = $line->places($count);
+
+        return new PathFollower(
+            $this->interpolate($input, $places['x']),
+            $this->interpolate($input, $places['y']),
+            $this->interpolate($input, $places['angle']),
+        );
+    }
+
+    /**
+     * The number as text, for the `:text` of a `<native:text>`. It counts
+     * along on the UI thread:
+     *
+     *     :text="$total->text(decimals: 2, prefix: '$', separator: ',')"
+     */
+    public function text(int $decimals = 0, string $prefix = '', string $suffix = '', string $separator = '', string $point = '.'): SharedText
+    {
+        return new SharedText($this, $decimals, $prefix, $suffix, $separator, $point);
+    }
+
+    /** A number of seconds as a clock shows them: `4:05`, or `1:04:05`. With `$decimals` it goes on to `4:05.20`. */
+    public function time(int $decimals = 0, string $prefix = '', string $suffix = ''): SharedText
+    {
+        return new SharedText($this, $decimals, $prefix, $suffix, time: true);
     }
 
     /**
@@ -278,6 +436,12 @@ class SharedValue
         if ($input[0] > $input[count($input) - 1]) {
             $input = array_reverse($input);
             $output = array_reverse($output);
+        }
+
+        foreach ([...$input, ...$output] as $stop) {
+            if (is_float($stop) && ! is_finite($stop)) {
+                throw new InvalidArgumentException("The stops of {$method}() must be finite numbers.");
+            }
         }
 
         for ($i = 1; $i < count($input); $i++) {
@@ -372,9 +536,21 @@ class SharedValue
         }
     }
 
-    /** Clamp the value into `[min, max]`. */
+    /** Clamp the value into `[min, max]`. `INF` or `-INF` leaves that side open. */
     public function clamp(float $min, float $max): self
     {
+        if ($min === -INF) {
+            return $max === INF ? $this : $this->min($max);
+        }
+
+        if ($max === INF) {
+            return $this->max($min);
+        }
+
+        if (! is_finite($min) || ! is_finite($max)) {
+            throw new InvalidArgumentException('clamp() needs a number for each side, or INF for one that is open.');
+        }
+
         return $this->following($this->expression()->clamp($min, $max));
     }
 
@@ -416,6 +592,10 @@ class SharedValue
 
     private function step(string $op, float|self $by): self
     {
+        if (is_float($by) && ! is_finite($by)) {
+            throw new InvalidArgumentException('A SharedValue can only be combined with a finite number.');
+        }
+
         return $this->following(Expression::step($op, $this->expression(), $by instanceof self ? $by->expression() : $by));
     }
 
@@ -462,6 +642,7 @@ class SharedValue
     {
         $this->assertOwn("PHP can't set it");
         $this->forgetFinished();
+        unset(self::$loops[$this->id]);
         $this->value = $value;
         $this->assigned = $value;
 
@@ -514,9 +695,9 @@ class SharedValue
      *
      * @param  Closure(): mixed|null  $finished  see `animate()`
      */
-    public function spring(float $to, float $stiffness = 200, float $damping = 20, float $mass = 1, ?float $velocity = null, ?float $from = null, ?Closure $finished = null): static
+    public function spring(float $to, float $stiffness = 200, float $damping = 20, float $mass = 1, ?float $velocity = null, ?float $from = null, ?Closure $finished = null, ?int $ms = null, ?float $bounce = null, bool $overshoot = true): static
     {
-        return $this->animate(Motion::spring($to, $stiffness, $damping, $mass, $velocity), $from, $finished);
+        return $this->animate(Motion::spring($to, $stiffness, $damping, $mass, $velocity, $ms, $bounce, $overshoot), $from, $finished);
     }
 
     /**
@@ -525,9 +706,9 @@ class SharedValue
      *
      * @param  Closure(): mixed|null  $finished  see `animate()`
      */
-    public function decay(?float $velocity = null, float $deceleration = 0.998, ?float $min = null, ?float $max = null, ?Closure $finished = null): static
+    public function decay(?float $velocity = null, float $deceleration = 0.998, ?float $min = null, ?float $max = null, ?Closure $finished = null, bool $rubberBand = false): static
     {
-        return $this->animate(Motion::decay($velocity, $deceleration, $min, $max), finished: $finished);
+        return $this->animate(Motion::decay($velocity, $deceleration, $min, $max, $rubberBand), finished: $finished);
     }
 
     /**
@@ -546,6 +727,8 @@ class SharedValue
      * Play a motion on the native side, from where the value is now or from
      * `$from`. PHP doesn't wait for it: `value()` is where it ends from here
      * on.
+     *
+     * One that repeats forever stops when the screen it was started on closes.
      *
      * @param  Closure(): mixed|null  $finished  Runs once the motion has reached its end. Not when another
      *                                           motion, a finger, `setValue()` or `stop()` cut it short.
@@ -573,6 +756,7 @@ class SharedValue
         }
 
         $this->send($motion, $from);
+        $this->endWithScreen($motion);
         $this->value = $motion->endsAt($from ?? $this->value);
 
         if ($finished !== null && $this->token === null) {
@@ -589,12 +773,155 @@ class SharedValue
     public function stop(): static
     {
         $this->forgetFinished();
+        unset(self::$loops[$this->id]);
 
-        if ($this->animated && function_exists('nativephp_call')) {
-            nativephp_call('SharedValue.Stop', json_encode(['id' => $this->id]));
+        if ($this->animated) {
+            self::call('SharedValue.Stop', ['id' => $this->id]);
         }
 
         return $this;
+    }
+
+    /** Nothing on native knows when a value is out of use, so an endless motion would keep the screen refreshing. */
+    private function endWithScreen(Motion $motion): void
+    {
+        unset(self::$loops[$this->id]);
+        $screen = $motion->isEndless() ? NativeComponent::active() : null;
+
+        if ($screen === null) {
+            return;
+        }
+
+        $known = array_filter(self::$loops, fn (WeakReference $of) => $of->get() === $screen) !== [];
+        self::$loops[$this->id] = $reference = WeakReference::create($screen);
+
+        if (! $known) {
+            $screen->registerCleanup(static function () use ($reference): void {
+                foreach (self::$loops as $id => $of) {
+                    if ($of === $reference || $of->get() === null) {
+                        unset(self::$loops[$id]);
+                        self::call('SharedValue.Stop', ['id' => $id]);
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * Run PHP when this value changes, whatever moves it: a finger, a motion,
+     * a scroll. Make it one that changes seldom, as PHP can't keep up with
+     * every frame:
+     *
+     *     // In mount(). Once when the drag passes 120, and once when it comes back.
+     *     $this->drag->map(fn (float $x) => $x > 120)
+     *         ->onChange(fn (bool $armed) => $this->armed = $armed);
+     *
+     * PHP gets the latest value, and only once it is done with the one
+     * before, so a change that is undone right away can go by unnoticed. It
+     * ends when the component closes, or with `onChange(null)`. Setting it
+     * again on the same value replaces the callback.
+     *
+     * @param  (Closure(float): mixed)|null  $callback
+     */
+    public function onChange(?Closure $callback): static
+    {
+        $writtenIn = $callback === null ? null : (new ReflectionFunction($callback))->getClosureThis();
+        $owner = $writtenIn instanceof NativeComponent ? $writtenIn : NativeComponent::active();
+
+        if ($owner === null) {
+            throw new LogicException('onChange() belongs to a screen: call it in mount() or in a handler.');
+        }
+
+        foreach (self::$watched as $token => $watched) {
+            $sameOwner = $watched['owner']->get() === ($callback === null ? $watched['owner']->get() : $owner);
+
+            if ($sameOwner && $watched['value']->expression()->key() === $this->expression()->key()) {
+                if ($callback !== null) {
+                    self::$watched[$token]['callback'] = $callback;
+
+                    return $this;
+                }
+
+                self::unwatch($token);
+            }
+        }
+
+        if ($callback === null) {
+            return $this;
+        }
+
+        $token = bin2hex(random_bytes(16));
+        $value = $this->value();
+        self::$watched[$token] = ['value' => $this, 'last' => $value, 'callback' => $callback, 'owner' => WeakReference::create($owner)];
+        $owner->registerCleanup(static fn () => self::unwatch($token));
+        self::call('SharedValue.Watch', ['token' => $token, 'ref' => (string) $this, 'value' => $value]);
+
+        return $this;
+    }
+
+    private static function unwatch(string $token): void
+    {
+        unset(self::$watched[$token]);
+        self::call('SharedValue.Unwatch', ['token' => $token]);
+    }
+
+    /**
+     * The callback of what native says has changed, and the component it
+     * belongs to. Null for something that isn't watched anymore.
+     *
+     * @internal
+     *
+     * @return array{Closure, NativeComponent|null}|null
+     */
+    public static function changed(string $token, float $value): ?array
+    {
+        if (! isset(self::$watched[$token])) {
+            self::unwatch($token);
+
+            return null;
+        }
+
+        self::$watched[$token]['last'] = $value;
+
+        return [self::$watched[$token]['callback'], self::$watched[$token]['owner']->get()];
+    }
+
+    /** @internal PHP is done with a change, and can take the next. */
+    public static function heard(string $token): void
+    {
+        if (isset(self::$watched[$token])) {
+            self::call('SharedValue.Heard', ['token' => $token]);
+        }
+    }
+
+    /**
+     * Move the value as a finger would, and say which of the watched ones
+     * changed with it. For tests.
+     *
+     * @internal
+     *
+     * @return array<string, float> by token
+     */
+    public function moveTo(float $value): array
+    {
+        $this->value = $value;
+        $changed = [];
+
+        foreach (self::$watched as $token => $watched) {
+            if ($watched['value']->value() !== $watched['last']) {
+                $changed[$token] = $watched['value']->value();
+            }
+        }
+
+        return $changed;
+    }
+
+    /** @param array<string, mixed> $params */
+    private static function call(string $method, array $params): void
+    {
+        if (function_exists('nativephp_call')) {
+            nativephp_call($method, json_encode($params, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        }
     }
 
     /**
@@ -631,10 +958,10 @@ class SharedValue
         return array_keys(self::$awaiting);
     }
 
-    /** @internal Forget every motion that is waited for. For tests. */
+    /** @internal Forget every motion that is waited for, and all that is watched. For tests. */
     public static function flushFinished(): void
     {
-        self::$awaiting = [];
+        self::$awaiting = self::$watched = self::$loops = self::$device = [];
     }
 
     private function awaitFinished(Closure $finished): void

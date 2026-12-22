@@ -62,6 +62,7 @@ final class SharedValueStore: ObservableObject {
         let cell = cell(id)
         if cell.value != value {
             cell.value = value
+            SharedValueWatcher.shared.written(id)
         }
     }
 
@@ -93,7 +94,7 @@ final class SharedValueStore: ObservableObject {
     /// so the chain is not applied to it a second time.
     func evaluate(_ ref: String, initial: CGFloat = 0) -> CGFloat? {
         guard let formula = formula(ref) else { return nil }
-        return formula.value(number).map { CGFloat($0) } ?? initial
+        return value(of: formula).map { CGFloat($0) } ?? initial
     }
 
     /// The value bound to a prop, or nil when nothing is. `initial` is for a
@@ -108,10 +109,21 @@ final class SharedValueStore: ObservableObject {
     func boundColor(_ prop: String, in props: GenericProps, initial: Int) -> Int? {
         let ref = props.getString("\(prop)_sv", default: "")
         guard !ref.isEmpty, let formula = formula(ref) else { return nil }
-        return formula.color(number).map { Int($0) } ?? initial
+        return formula.color(read).map { Int($0) } ?? initial
     }
 
-    private func number(_ id: Int) -> Double? {
+    /// What a reference comes to in full, or nil while one of its values has
+    /// no number.
+    func number(_ ref: String) -> Double? {
+        formula(ref).flatMap { value(of: $0) }
+    }
+
+    /// nil while one of its values has no number.
+    func value(of formula: SharedValueFormula) -> Double? {
+        formula.value(read)
+    }
+
+    private func read(_ id: Int) -> Double? {
         if id < 0 { SharedValueSources.shared.isRead(id) }
         return current(id).map { Double($0) }
     }

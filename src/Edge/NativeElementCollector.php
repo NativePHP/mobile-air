@@ -4,6 +4,7 @@ namespace Native\Mobile\Edge;
 
 use InvalidArgumentException;
 use Native\Mobile\Edge\Elements\Column;
+use Native\Mobile\Edge\Elements\Path;
 use Native\Mobile\Edge\Elements\Refreshable;
 use Native\Mobile\Edge\Elements\Row;
 use Native\Mobile\Edge\Elements\ScrollView;
@@ -83,6 +84,8 @@ class NativeElementCollector
         'positionType', 'positionTop', 'positionRight', 'positionBottom', 'positionLeft',
         // Style
         'borderRadius', 'borderWidth', 'borderColor', 'borderStyle',
+        'borderRadiusTopLeft', 'borderRadiusTopRight', 'borderRadiusBottomRight', 'borderRadiusBottomLeft',
+        'gradientFrom', 'gradientVia', 'gradientTo',
         'glowColor', 'glowRadius', 'glowOpacity', 'glassOpacity',
         // Text
         'fontSize', 'fontWeight', 'fontStyle', 'fontFamily', 'lineThrough', 'textTransform',
@@ -90,13 +93,6 @@ class NativeElementCollector
         'contentTransition', 'textOutline',
         // Image
         'tintColor',
-    ];
-
-    /** What `enter` and `exit` take. Keep in step with `NodePresence` in Swift and Kotlin. */
-    protected const PRESENCE_EFFECTS = [
-        'fade', 'fade-up', 'fade-down', 'fade-left', 'fade-right',
-        'slide-up', 'slide-down', 'slide-left', 'slide-right',
-        'zoom', 'bounce',
     ];
 
     /**
@@ -108,9 +104,42 @@ class NativeElementCollector
         'width' => ['width', SharedValue::class],
         'height' => ['height', SharedValue::class],
         'borderRadius' => ['border-radius', SharedValue::class],
+        'borderRadiusTopLeft' => ['radius_tl', SharedValue::class],
+        'borderRadiusTopRight' => ['radius_tr', SharedValue::class],
+        'borderRadiusBottomRight' => ['radius_br', SharedValue::class],
+        'borderRadiusBottomLeft' => ['radius_bl', SharedValue::class],
+        'borderWidth' => ['border-width', SharedValue::class],
+        'elevation' => ['elevation', SharedValue::class],
+        'blur' => ['blur', SharedValue::class],
+        'glowRadius' => ['glow_radius', SharedValue::class],
+        'glowOpacity' => ['glow_opacity', SharedValue::class],
+        'glowColor' => ['glow_color', SharedColor::class],
+        'padding' => ['padding', SharedValue::class],
+        'paddingTop' => ['padding-top', SharedValue::class],
+        'paddingRight' => ['padding-right', SharedValue::class],
+        'paddingBottom' => ['padding-bottom', SharedValue::class],
+        'paddingLeft' => ['padding-left', SharedValue::class],
+        'margin' => ['margin', SharedValue::class],
+        'marginTop' => ['margin-top', SharedValue::class],
+        'marginRight' => ['margin-right', SharedValue::class],
+        'marginBottom' => ['margin-bottom', SharedValue::class],
+        'marginLeft' => ['margin-left', SharedValue::class],
+        'gap' => ['gap', SharedValue::class],
+        'fontSize' => ['font_size', SharedValue::class],
+        'letterSpacing' => ['letter_spacing', SharedValue::class],
+        'gradientFrom' => ['gradient_from', SharedColor::class],
+        'gradientVia' => ['gradient_via', SharedColor::class],
+        'gradientTo' => ['gradient_to', SharedColor::class],
         'bg' => ['bg', SharedColor::class],
         'color' => ['color', SharedColor::class],
         'borderColor' => ['border-color', SharedColor::class],
+    ];
+
+    /** One attribute for several, each of which can be given on its own too. */
+    protected const BOUND_SIDES = [
+        'padding' => ['paddingTop' => 'padding-top', 'paddingRight' => 'padding-right', 'paddingBottom' => 'padding-bottom', 'paddingLeft' => 'padding-left'],
+        'margin' => ['marginTop' => 'margin-top', 'marginRight' => 'margin-right', 'marginBottom' => 'margin-bottom', 'marginLeft' => 'margin-left'],
+        'border-radius' => ['borderRadiusTopLeft' => 'radius_tl', 'borderRadiusTopRight' => 'radius_tr', 'borderRadiusBottomRight' => 'radius_br', 'borderRadiusBottomLeft' => 'radius_bl'],
     ];
 
     /**
@@ -583,7 +612,7 @@ class NativeElementCollector
         $attrs = static::bindValues(static::normalizeAttributeNames($attrs));
 
         if (! isset($attrs['class'])) {
-            return $attrs;
+            return static::settleBindings($attrs);
         }
 
         $classAttrs = TailwindParser::parse($attrs['class']);
@@ -600,7 +629,43 @@ class NativeElementCollector
             $attrs['dark'] = array_merge($classAttrs['dark'], $attrs['dark']);
         }
 
-        return array_merge($classAttrs, $attrs);
+        return static::settleBindings(array_merge($classAttrs, $attrs));
+    }
+
+    /**
+     * What a binding means along with the classes: `:padding` is for the
+     * sides that have none of their own, and `:gradient-from` for the start
+     * of the gradient the classes describe.
+     */
+    protected static function settleBindings(array $attrs): array
+    {
+        foreach (self::BOUND_SIDES as $wire => $sides) {
+            $binding = $attrs['_bound'][$wire.'_sv'] ?? null;
+            // One radius for all four corners has a shape of its own.
+            if ($binding === null || ($wire === 'border-radius' && array_intersect_key($attrs, $sides) === [])) {
+                continue;
+            }
+
+            unset($attrs['_bound'][$wire.'_sv']);
+            foreach ($sides as $side => $prop) {
+                if (! isset($attrs[$side])) {
+                    $attrs['_bound'][$prop.'_sv'] = $binding;
+                }
+            }
+        }
+
+        foreach (['gradientFrom' => 'from', 'gradientVia' => 'via', 'gradientTo' => 'to'] as $attribute => $stop) {
+            if (isset($attrs[$attribute])) {
+                $attrs['gradient'] = (array) ($attrs['gradient'] ?? []);
+                // The colour a binding is at is written the way native reads it already.
+                $attrs['gradient'][$stop] = isset($attrs['_bound']["gradient_{$stop}_sv"])
+                    ? $attrs[$attribute]
+                    : sprintf('#%08X', SharedColor::parse($attrs[$attribute]));
+                unset($attrs['gradient']['dark'.ucfirst($stop)]);
+            }
+        }
+
+        return $attrs;
     }
 
     /**
@@ -610,6 +675,15 @@ class NativeElementCollector
      */
     protected static function bindValues(array $attrs): array
     {
+        $text = $attrs['text'] ?? null;
+        if ($text instanceof SharedValue) {
+            $text = $text->text();
+        }
+        if ($text instanceof SharedText) {
+            $attrs['text'] = $text->value();
+            $attrs['_bound'] = $text->props();
+        }
+
         foreach (self::BOUND_ATTRIBUTES as $attribute => [$wire, $class]) {
             $value = $attrs[$attribute] ?? null;
 
@@ -673,7 +747,7 @@ class NativeElementCollector
             }
 
             // ScrollView needs overflow: scroll so the flex layout doesn't constrain children
-            if ($type === 'scroll_view' && ! isset($layout['overflow'])) {
+            if ($type === 'scroll_view') {
                 $layout['overflow'] = 2;
             }
             // A horizontal scroll view lays its children out in a row, as
@@ -1067,12 +1141,22 @@ class NativeElementCollector
      *   - `rotate`           (degrees)
      *   - `rotate-x` / `rotate-y` (degrees around that axis, with depth: at a
      *     positive angle the top, or the right side, turns away)
+     *   - `skew-x` / `skew-y` (degrees it leans over: along the x axis, or
+     *     the y axis)
+     *   - `perspective`      (how far away the eye is, in points, for
+     *     `rotate-x` and `rotate-y`: closer is deeper)
+     *   - `transform-origin` (what it scales and turns around: `top-left`,
+     *     `bottom` and so on, or `[x, y]` from 0 to 1; by default its centre)
      *   - `scroll-x` / `scroll-y` (a `SharedValue` that follows the scroll
-     *     position of a scroll view, list or grid)
+     *     position of a scroll view, list or grid, and scrolls it when PHP
+     *     moves the value)
+     *   - `measure-width` / `measure-height` / `measure-x` / `measure-y` (a
+     *     `SharedValue` that follows the element's own size, without its
+     *     transforms, or its place on the screen)
      */
-    public static function buildAnimationProps(array $attrs): array
+    public static function buildAnimationProps(array $attrs, ?Element $element = null): array
     {
-        $props = ($attrs['_bound'] ?? []) + static::buildPresenceProps($attrs);
+        $props = ($attrs['_bound'] ?? []) + static::buildPresenceProps($attrs, $element);
 
         if (isset($attrs['animate-duration'])) {
             $props['animate-duration'] = (float) $attrs['animate-duration'];
@@ -1101,17 +1185,34 @@ class NativeElementCollector
                 $props[$prop] = $attrs[$key]->drivenId($key);
             }
         }
-        foreach (['translate-x', 'translate-y', 'scale', 'scale-x', 'scale-y', 'rotate', 'rotate-x', 'rotate-y'] as $key) {
+        // What the element's own size and place are written to.
+        foreach (['measure-width', 'measure-height', 'measure-x', 'measure-y'] as $key) {
+            if (($attrs[$key] ?? null) instanceof SharedValue) {
+                $props[str_replace('-', '_', $key)] = $attrs[$key]->drivenId($key);
+            }
+        }
+        foreach (['translate-x', 'translate-y', 'scale', 'scale-x', 'scale-y', 'rotate', 'rotate-x', 'rotate-y', 'skew-x', 'skew-y'] as $key) {
             if (! isset($attrs[$key])) {
                 continue;
             }
             $value = $attrs[$key];
+            if ($value instanceof SharedColor) {
+                throw new InvalidArgumentException("`{$key}` takes a number, not a colour.");
+            }
             if ($value instanceof SharedValue) {
                 $props[$key] = $value->value();         // initial / current snapshot
                 $props[$key.'_sv'] = (string) $value;   // wire-encoded binding
             } else {
                 $props[$key] = (float) $value;
             }
+        }
+
+        if (isset($attrs['perspective'])) {
+            $props['perspective'] = max(1.0, (float) $attrs['perspective']);
+        }
+
+        if (isset($attrs['transform-origin'])) {
+            [$props['origin-x'], $props['origin-y']] = self::transformOrigin($attrs['transform-origin']);
         }
 
         // Opacity is normally a Style prop, but when it's bound to a
@@ -1142,6 +1243,28 @@ class NativeElementCollector
         return $props;
     }
 
+    /** @return array{float, float} as parts of the width and the height, from the top left */
+    private static function transformOrigin(mixed $origin): array
+    {
+        if (is_array($origin) && count($origin) === 2 && count(array_filter($origin, is_numeric(...))) === 2) {
+            return array_map(floatval(...), array_values($origin));
+        }
+
+        $sides = is_string($origin) ? preg_split('/[\s-]+/', strtolower(trim($origin))) : [''];
+
+        if (array_diff($sides, ['top', 'bottom', 'left', 'right', 'center']) !== []) {
+            throw new InvalidArgumentException('`transform-origin` takes a side or a corner, such as `top-left`, or `[x, y]` from 0 to 1.');
+        }
+
+        $along = fn (string $start, string $end): float => match (true) {
+            in_array($start, $sides, true) => 0.0,
+            in_array($end, $sides, true) => 1.0,
+            default => 0.5,
+        };
+
+        return [$along('left', 'right'), $along('top', 'bottom')];
+    }
+
     /**
      * `enter` and `exit`: how an element comes in when it is added, on a new
      * screen too, and goes out when it is removed from its container.
@@ -1149,34 +1272,60 @@ class NativeElementCollector
      *     <native:column enter="fade-up" exit="slide-left" :native:key="$id">
      *
      * `fade-*` moves a little while it fades, `slide-*` moves by the
-     * element's own size; both name the way it moves. `enter-duration`,
-     * `enter-delay` and `exit-duration` are in milliseconds, and `stagger`
-     * on the container is how much later each of its children comes in than
-     * the one before. Other elements jump to their new places unless the
-     * container has `animate-layout`.
+     * element's own size; both name the way it moves. An array says how it
+     * looks before it comes in, or once it has gone:
+     *
+     *     :enter="['opacity' => 0, 'translate-y' => '50%', 'rotate' => -8]"
+     *
+     * or how it looks along the way, by the percentage of the time:
+     *
+     *     :enter="[0 => ['scale' => 0], 60 => ['scale' => 1.15]]"
+     *
+     * `enter-duration`, `enter-delay` and `exit-duration` are in
+     * milliseconds, `enter-easing` and `exit-easing` take what
+     * `Motion::timing()` does, and `stagger` on the container is how much
+     * later each of its children comes in than the one before. With
+     * `skip-enter` on a container, what is in it from the start is just
+     * there. Other elements jump to their new places unless the container has
+     * `animate-layout`.
      */
-    public static function buildPresenceProps(array $attrs): array
+    public static function buildPresenceProps(array $attrs, ?Element $element = null): array
     {
         $props = [];
 
         foreach (['enter', 'exit'] as $key) {
             $effect = $attrs[$key] ?? null;
 
-            if ($effect === null || $effect === '' || $effect === false || $effect === 'none') {
+            if ($effect === null || $effect === '' || $effect === false || $effect === 'none' || $effect === []) {
                 continue;
             }
 
-            if (! in_array($effect, self::PRESENCE_EFFECTS, true)) {
-                throw new InvalidArgumentException("Unknown {$key} effect [".(is_string($effect) ? $effect : get_debug_type($effect)).']. Use one of: '.implode(', ', self::PRESENCE_EFFECTS).'.');
+            if (! Presence::knows($effect)) {
+                // An element of a plugin or the app may have an `enter` of its own.
+                if ($element !== null && ! str_starts_with($element::class, 'Native\\Mobile\\Edge\\Elements\\')) {
+                    continue;
+                }
+
+                throw new InvalidArgumentException("Unknown {$key} effect [".(is_string($effect) ? $effect : get_debug_type($effect)).']. Use one of: '.implode(', ', Presence::effects()).', or an array of what it looks like.');
             }
 
-            $props[$key] = $effect;
+            $props += Presence::props($key, $effect, $attrs["{$key}-duration"] ?? null, $attrs["{$key}-easing"] ?? null);
         }
 
-        foreach (['enter-duration', 'enter-delay', 'exit-duration', 'stagger'] as $key) {
+        foreach (['enter-delay', 'stagger'] as $key) {
             if (isset($attrs[$key])) {
                 $props[str_replace('-', '_', $key)] = max(0.0, (float) $attrs[$key]);
             }
+        }
+
+        if (isset($attrs['skip-enter']) && static::truthy($attrs['skip-enter'])) {
+            $props['skip_enter'] = true;
+        }
+
+        // The place this is built for every element, so the callback of
+        // `@entered` goes along with what it waits for.
+        if (isset($attrs['_entered'], $props['enter']) && static::$callbacks) {
+            $props['on_entered'] = static::$callbacks->register($attrs['_entered']);
         }
 
         return $props;
@@ -1187,12 +1336,48 @@ class NativeElementCollector
      * children slide to their new place, new ones fade in, removed ones fade
      * out). Bare `animate-layout` is true; `false` / `"false"` / `"0"` leave
      * the prop off, so the wire is unchanged unless a container opts in.
+     *
+     * They slide with a spring, or with `layout-duration` (300 ms by default)
+     * and `layout-easing`, which takes what `Motion::timing()` does.
+     * `layout-delay` waits first. All in milliseconds.
      */
     public static function buildLayoutAnimationProps(array $attrs): array
     {
         $value = $attrs['animate-layout'] ?? $attrs['animateLayout'] ?? null;
 
-        return $value !== null && static::truthy($value) ? ['animate_layout' => true] : [];
+        if ($value === null || ! static::truthy($value)) {
+            return [];
+        }
+
+        $duration = $attrs['layout-duration'] ?? null;
+
+        return static::layoutAnimation(
+            $duration === null ? null : (int) $duration,
+            $attrs['layout-easing'] ?? null,
+            (int) ($attrs['layout-delay'] ?? 0),
+        );
+    }
+
+    /**
+     * @internal
+     *
+     * @param  string|array<array-key, mixed>|\Closure|null  $easing
+     * @return array{animate_layout: true, layout_duration?: float, layout_easing?: string, layout_delay?: float}
+     */
+    public static function layoutAnimation(?int $ms, string|array|\Closure|null $easing, int $delay): array
+    {
+        $props = ['animate_layout' => true];
+
+        if ($ms !== null || $easing !== null) {
+            $props['layout_duration'] = max(0.0, (float) ($ms ?? 300));
+            $props['layout_easing'] = json_encode(Easing::resolve($easing ?? 'ease-in-out'), JSON_THROW_ON_ERROR);
+        }
+
+        if ($delay > 0) {
+            $props['layout_delay'] = (float) $delay;
+        }
+
+        return $props;
     }
 
     /**
@@ -2210,7 +2395,7 @@ class NativeElementCollector
         // Animation props — push through `setProp` so builtin elements
         // (column/row/stack/etc.) pick up `animate-duration`,
         // `animate-easing`, etc. without needing per-element wiring.
-        foreach (static::buildAnimationProps($attrs) as $key => $value) {
+        foreach (static::buildAnimationProps($attrs, $element) as $key => $value) {
             $element->setProp($key, $value);
         }
 
@@ -2237,7 +2422,7 @@ class NativeElementCollector
 
     public static function applyLayout(Element $element, array $attrs): void
     {
-        if (! empty($attrs['fill'])) {
+        if (! empty($attrs['fill']) && ! ($element instanceof Path && $attrs['fill'] !== true)) {
             $element->fill();
         }
         if (! empty($attrs['fillWidth'])) {
@@ -2362,7 +2547,8 @@ class NativeElementCollector
         if (isset($attrs['positionType'])) {
             $element->positionType((int) $attrs['positionType']);
         }
-        if (is_int($attrs['overflow'] ?? null)) {
+        // A scroll view scrolls what hangs over, whatever `overflow-*` says.
+        if (is_int($attrs['overflow'] ?? null) && ! $element instanceof ScrollView) {
             $element->overflow($attrs['overflow']);
         }
         if (isset($attrs['positionTop']) || isset($attrs['positionRight'])

@@ -1,83 +1,113 @@
 import SwiftUI
 
-/// How a node looks while it isn't quite there, for `enter` and `exit`.
-/// `fade-*` moves a little while it fades, `slide-*` by the node's own size.
+/// How a node looks while it isn't quite there, for `enter` and `exit`: a few
+/// looks along the way, from the first (0) to the last (1). `enter` ends, and
+/// `exit` begins, with the node as it is.
+///
+/// PHP makes them, out of an effect it knows by name or one of your own
+/// (`Presence.php`). On the wire they are rows of numbers behind the names
+/// they go by: `opacity,translate-y;0,0,24;1,1,0`.
 ///
 /// Android twin: `ui/nativerender/NodePresence.kt`.
-enum NodePresence: String {
-    case fade, zoom, bounce
-    case fadeUp = "fade-up", fadeDown = "fade-down", fadeLeft = "fade-left", fadeRight = "fade-right"
-    case slideUp = "slide-up", slideDown = "slide-down", slideLeft = "slide-left", slideRight = "slide-right"
-
-    init?(_ prop: String, in props: GenericProps) {
-        self.init(rawValue: props.getString(prop, default: ""))
+struct NodePresence: Equatable {
+    /// What can be different about a node.
+    struct Look: Equatable {
+        var opacity: Double = 1
+        var translateX: Double = 0
+        var translateY: Double = 0
+        /// In parts of the node's own size.
+        var shiftX: Double = 0
+        var shiftY: Double = 0
+        var scale: Double = 1
+        var scaleX: Double = 1
+        var scaleY: Double = 1
+        var rotate: Double = 0
+        var rotateX: Double = 0
+        var rotateY: Double = 0
+        var skewX: Double = 0
+        var skewY: Double = 0
     }
 
-    private static let step: CGFloat = 24
+    private static let parts: [String: WritableKeyPath<Look, Double>] = [
+        "opacity": \.opacity,
+        "translate-x": \.translateX, "translate-y": \.translateY, "shift-x": \.shiftX, "shift-y": \.shiftY,
+        "scale": \.scale, "scale-x": \.scaleX, "scale-y": \.scaleY,
+        "rotate": \.rotate, "rotate-x": \.rotateX, "rotate-y": \.rotateY,
+        "skew-x": \.skewX, "skew-y": \.skewY,
+    ]
 
-    private var fades: Bool { !rawValue.hasPrefix("slide") }
+    /// Only a fade, for Reduce Motion.
+    static let fadeIn = NodePresence("opacity;0,0;1,1")!
+    static let fadeOut = NodePresence("opacity;0,1;1,0")!
 
-    private var scale: CGFloat {
-        switch self {
-        case .zoom: return 0.5
-        case .bounce: return 0.3
-        default: return 1
+    private let names: [WritableKeyPath<Look, Double>?]
+    private let rows: [(time: Double, numbers: [Double])]
+
+    static func == (lhs: NodePresence, rhs: NodePresence) -> Bool {
+        lhs.names == rhs.names && lhs.rows.elementsEqual(rhs.rows) { $0.time == $1.time && $0.numbers == $1.numbers }
+    }
+
+    /// nil for one it can't read. A part it doesn't know, from PHP code newer
+    /// than the shell, stays as it is.
+    init?(_ wire: String) {
+        let lines = wire.split(separator: ";").map { $0.split(separator: ",") }
+        guard lines.count >= 3, let first = lines.first else { return nil }
+
+        names = first.map { Self.parts[String($0)] }
+        rows = lines.dropFirst().compactMap { line in
+            let numbers = line.compactMap { Double($0) }
+            guard numbers.count == first.count + 1 else { return nil }
+            return (numbers[0], Array(numbers.dropFirst()))
         }
+        guard rows.count == lines.count - 1 else { return nil }
     }
 
-    /// The way it moves, coming in or going out.
-    private var direction: (x: CGFloat, y: CGFloat) {
-        switch self {
-        case .fadeUp, .slideUp: return (0, -1)
-        case .fadeDown, .slideDown: return (0, 1)
-        case .fadeLeft, .slideLeft: return (-1, 0)
-        case .fadeRight, .slideRight: return (1, 0)
-        case .fade, .zoom, .bounce: return (0, 0)
+    /// `progress` is 0 at the first row and 1 at the last. An easing that
+    /// goes past either carries on along the same line.
+    func look(at progress: Double) -> Look {
+        let after = rows.indices.dropFirst().first { progress < rows[$0].time } ?? rows.count - 1
+        let (from, to) = (rows[after - 1], rows[after])
+        let part = to.time > from.time ? (progress - from.time) / (to.time - from.time) : 1
+
+        var look = Look()
+        for (index, name) in names.enumerated() {
+            if let name { look[keyPath: name] = from.numbers[index] + part * (to.numbers[index] - from.numbers[index]) }
         }
+        return look
     }
 
-    func enterAnimation(duration: Double, delay: Double) -> Animation {
-        let animation: Animation = self == .bounce
-            ? .spring(duration: duration, bounce: 0.5)
-            : .timingCurve(0.22, 1, 0.36, 1, duration: duration)
-        return animation.delay(delay)
-    }
+    /// Shows a node at some point along the way.
+    struct Along: ViewModifier, Animatable {
+        let presence: NodePresence?
+        var progress: Double
 
-    func exitAnimation(duration: Double) -> Animation {
-        self == .bounce ? .timingCurve(0.36, 0, 0.66, -0.56, duration: duration) : .easeIn(duration: duration)
-    }
-
-    /// The node on its way in or out: `away` is 0 in its place, 1 before it
-    /// came in or once it is gone.
-    struct Look: ViewModifier {
-        let effect: NodePresence
-        let isLeaving: Bool
-        let away: CGFloat
+        var animatableData: Double {
+            get { progress }
+            set { progress = newValue }
+        }
 
         func body(content: Content) -> some View {
+            let look = presence?.look(at: progress) ?? Look()
             content
-                .modifier(Displacement(effect: effect, isLeaving: isLeaving, away: away))
-                .opacity(effect.fades ? 1 - away : 1)
+                .modifier(Displacement(look: look))
+                .opacity(min(max(look.opacity, 0), 1))
         }
     }
 
     private struct Displacement: GeometryEffect {
-        let effect: NodePresence
-        let isLeaving: Bool
-        var away: CGFloat
-
-        var animatableData: CGFloat {
-            get { away }
-            set { away = newValue }
-        }
+        let look: Look
 
         func effectValue(size: CGSize) -> ProjectionTransform {
-            let offset = isLeaving ? away : -away
-            let scale = 1 + (effect.scale - 1) * away
-            let travel = effect.fades ? CGSize(width: NodePresence.step, height: NodePresence.step) : size
-            let x = effect.direction.x * travel.width * offset + size.width * (1 - scale) / 2
-            let y = effect.direction.y * travel.height * offset + size.height * (1 - scale) / 2
-            return ProjectionTransform(CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x, ty: y))
+            NodeTurnEffect(
+                scaleX: look.scale * look.scaleX, scaleY: look.scale * look.scaleY,
+                rotate: look.rotate, rotateX: look.rotateX, rotateY: look.rotateY,
+                skewX: look.skewX, skewY: look.skewY
+            )
+            .effectValue(size: size)
+            .concatenating(ProjectionTransform(CGAffineTransform(
+                translationX: look.translateX + look.shiftX * size.width,
+                y: look.translateY + look.shiftY * size.height
+            )))
         }
     }
 
@@ -86,14 +116,17 @@ enum NodePresence: String {
     /// the transition brings its own animation. The nodes that stay go
     /// straight to their new places.
     struct Exit: Transition {
-        let effect: NodePresence
-        let duration: Double
+        let presence: NodePresence
+        let animation: Animation
 
         func body(content: Content, phase: TransitionPhase) -> some View {
             let isGone = phase == .didDisappear
             content
-                .modifier(Look(effect: effect, isLeaving: true, away: isGone ? 1 : 0))
-                .animation(effect.exitAnimation(duration: duration), value: isGone)
+                .modifier(Along(presence: presence, progress: isGone ? 1 : 0))
+                .animation(animation, value: isGone)
+                // PHP no longer knows it, so a tap on it would do nothing
+                // but keep one from what is behind it.
+                .allowsHitTesting(!isGone)
         }
     }
 }
@@ -123,12 +156,14 @@ final class NodeArrival {
     }
 
     /// Notes which nodes under `new` weren't in `old`, the frame before on
-    /// the same screen. nil for a screen that has just opened.
-    static func mark(_ new: NativeUINode, since old: NativeUINode?) {
+    /// the same screen. nil for a screen that has just opened. What a
+    /// container with `skip-enter` begins with counts as having been there.
+    static func mark(_ new: NativeUINode, since old: NativeUINode?, skipping: Bool = false) {
         // The same node: nothing under it changed.
         if new === old { return }
 
         let before = old.map { Dictionary($0.children.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+        let skipping = old == nil && (skipping || new.props.getBool("skip_enter"))
         let stagger = TimeInterval(new.props.getFloat("stagger")) / 1000
         var added = 0
 
@@ -137,12 +172,12 @@ final class NodeArrival {
 
             if let previous {
                 if child.arrival == nil { child.arrival = previous.arrival }
-            } else if child.arrival == nil, child.props.has("enter") {
+            } else if child.arrival == nil, !skipping, child.props.has("enter") {
                 child.arrival = NodeArrival(delay: Double(added) * stagger)
                 added += 1
             }
 
-            mark(child, since: previous)
+            mark(child, since: previous, skipping: skipping)
         }
     }
 }
@@ -161,18 +196,21 @@ struct NodePresenceModifier: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        let enter = effect("enter")
-        let exit = effect("exit")
+        let enter = presence("enter", reduced: .fadeIn)
+        let exit = presence("exit", reduced: .fadeOut)
 
         content
-            .modifier(NodePresence.Look(effect: enter ?? .fade, isLeaving: false, away: entered ? 0 : 1))
+            .modifier(NodePresence.Along(presence: enter, progress: entered ? 1 : 0))
             .onAppear {
                 guard !entered else { return }
                 node.arrival?.play()
                 let delay = seconds("enter_delay", default: 0) + (node.arrival?.delay ?? 0)
-                let duration = seconds("enter_duration", default: enter == .bounce ? 0.5 : 0.3)
-                withAnimation((enter ?? .fade).enterAnimation(duration: duration, delay: delay)) {
+                let (callback, id) = (node.props.getCallbackId("on_entered"), node.id)
+
+                withAnimation(animation("enter", usually: 0.3).delay(delay)) {
                     entered = true
+                } completion: {
+                    if callback != 0 { NativeElementBridge.sendPressEvent(callback, nodeId: id) }
                 }
             }
             // An element without `exit` leaves as it does without `enter`:
@@ -180,16 +218,78 @@ struct NodePresenceModifier: ViewModifier {
             .transition(.asymmetric(
                 insertion: enter == nil ? .opacity : .identity,
                 removal: exit.map {
-                    AnyTransition(NodePresence.Exit(effect: $0, duration: seconds("exit_duration", default: 0.2)))
+                    AnyTransition(NodePresence.Exit(presence: $0, animation: animation("exit", usually: 0.2)))
                 } ?? .opacity
             ))
     }
 
-    private func effect(_ prop: String) -> NodePresence? {
-        NodePresence(prop, in: node.props).map { reduceMotion ? .fade : $0 }
+    private func presence(_ prop: String, reduced: NodePresence) -> NodePresence? {
+        guard node.props.has(prop), let presence = Self.known[node.props.getString(prop)] else { return nil }
+        return reduceMotion ? reduced : presence
+    }
+
+    private func animation(_ prop: String, usually: Double) -> Animation {
+        let duration = seconds("\(prop)_duration", default: usually)
+        return SharedValueEasing.named("\(prop)_easing", in: node.props)?.animation(duration: duration)
+            ?? .easeInOut(duration: duration)
     }
 
     private func seconds(_ prop: String, default defaultValue: Double) -> Double {
         node.props.has(prop) ? Double(node.props.getFloat(prop)) / 1000 : defaultValue
+    }
+
+    /// An app uses a few of them, on many nodes. Main thread only.
+    private static var known = Known()
+
+    private struct Known {
+        private var presences: [String: NodePresence?] = [:]
+
+        subscript(wire: String) -> NodePresence? {
+            mutating get {
+                if let presence = presences[wire] { return presence }
+                if presences.count >= 256 { presences.removeAll() }
+                let presence = NodePresence(wire)
+                presences[wire] = presence
+                return presence
+            }
+        }
+    }
+}
+
+// MARK: - Easings from PHP
+
+extension SharedValueEasing {
+    private static var known: [String: SharedValueEasing] = [:]
+
+    /// The easing PHP wrote into a prop, nil without one. Main thread only.
+    static func named(_ prop: String, in props: GenericProps) -> SharedValueEasing? {
+        let json = props.getString(prop, default: "")
+        if json.isEmpty { return nil }
+        if let easing = known[json] { return easing }
+
+        guard let raw = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let easing = SharedValueEasing(raw) else { return nil }
+        if known.count >= 256 { known.removeAll() }
+        known[json] = easing
+        return easing
+    }
+
+    func animation(duration: Double) -> Animation {
+        switch self {
+        case .bezier(let curve):
+            return .timingCurve(curve[0], curve[1], curve[2], curve[3], duration: duration)
+        case .table:
+            return Animation(Timing(easing: self, duration: duration))
+        }
+    }
+
+    /// For what SwiftUI has no curve for, such as a bounce.
+    private struct Timing: CustomAnimation {
+        let easing: SharedValueEasing
+        let duration: Double
+
+        func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+            time >= duration ? nil : value.scaled(by: easing.value(at: time / duration))
+        }
     }
 }

@@ -45,7 +45,7 @@ final class FunctionSource
         foreach ($this->tokens as $i => $token) {
             if ($token->text === '{' || $token->text === '}') {
                 $inside += $token->text === '{' ? 1 : -1;
-            } elseif ($token->id === T_CLASS || $token->id === T_TRAIT || $token->id === T_ENUM) {
+            } elseif (($token->id === T_CLASS && ($this->tokens[$i - 1]->id ?? null) !== T_DOUBLE_COLON) || $token->id === T_TRAIT || $token->id === T_ENUM) {
                 // A `use` from here on is a trait, or belongs to a closure.
                 $inside += 1000;
             } elseif ($token->id === T_NAMESPACE) {

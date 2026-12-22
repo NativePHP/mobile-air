@@ -115,6 +115,54 @@ struct SharedValueMotionTests {
         #expect(run.velocity == 0)
     }
 
+    @Test func decaySpringsBackFromItsLimit() throws {
+        let motion = parse([decay(["max": 300, "velocity": 1000, "rubberBand": true])])
+        // Past the limit 0.458 s in, and back on it at rest.
+        #expect(try values(motion, every: 0.4, count: 1) == [275.24])
+        #expect(try values(motion, every: 0.6, count: 1) == [311.95])
+        #expect(try values(motion, every: 0.9, count: 1) == [301.42])
+
+        var run = SharedValueRun(try #require(motion), from: 0)
+        let ended = run.advance(by: 3)
+        #expect(ended)
+        #expect(run.value == 300)
+        #expect(motion?.restingPoint(from: 0) == 300)
+    }
+
+    @Test func decaySpringsBackFromWhereItIsPastALimit() throws {
+        var run = SharedValueRun(try #require(parse([decay(["min": 0, "rubberBand": true])])), from: -50)
+        let atOnce = run.advance(by: 0)
+        #expect(!atOnce)
+        #expect(run.value == -50)
+        let early = run.advance(by: 0.1)
+        #expect(!early)
+        #expect(run.value > -50 && run.value < 0)
+        let ended = run.advance(by: 3)
+        #expect(ended)
+        #expect(run.value == 0)
+    }
+
+    @Test func springEndsAtItsTargetWithoutOvershoot() throws {
+        let step = spring(100, damping: 5).merging(["overshoot": false]) { $1 }
+        var run = SharedValueRun(try #require(parse([step])), from: 0)
+        var highest = 0.0
+        var frames = 0
+        while !run.advance(by: 1.0 / 60), frames < 600 {
+            highest = max(highest, run.value)
+            frames += 1
+        }
+
+        #expect((1...30).contains(frames))
+        #expect(highest < 100)
+        #expect(run.value == 100)
+        #expect(run.velocity == 0)
+    }
+
+    @Test func knowsAMotionThatPlaysUnderReduceMotionToo() {
+        #expect(SharedValueMotion(parameters: ["steps": [timing(1, 5)], "essential": true])?.essential == true)
+        #expect(SharedValueMotion(parameters: ["steps": [timing(1, 5)]])?.essential == false)
+    }
+
     @Test func aValueAtRestHasNothingToDecay() throws {
         var run = SharedValueRun(try #require(parse([decay([:])])), from: 7)
         let ended = run.advance(by: 0)

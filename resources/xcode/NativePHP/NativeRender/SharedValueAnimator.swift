@@ -38,7 +38,7 @@ final class SharedValueAnimator: NSObject {
         let velocity = from == nil ? runs[id]?.velocity ?? speeds[id]?.current(at: CACurrentMediaTime()) ?? 0 : 0
         speeds[id] = nil
 
-        if UIAccessibility.isReduceMotionEnabled {
+        if !motion.essential, UIAccessibility.isReduceMotionEnabled {
             runs[id] = nil
             store.write(CGFloat(motion.restingPoint(from: start, velocity: velocity)), for: id)
             finish(id)

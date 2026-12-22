@@ -7,7 +7,7 @@ import org.junit.Test
 /** The same references, with the same numbers, as SharedValueFormulaTests.swift. */
 class SharedValueFormulaTest {
     private fun value(ref: String, vararg values: Pair<Int, Double>): Double? =
-        SharedValueFormula.parse(ref)?.value(mapOf(*values)::get)
+        SharedValueFormula.parse(ref)?.value { mapOf(*values)[it] ?: Double.NaN }?.takeIf { !it.isNaN() }
 
     private fun color(ref: String, value: Double): Int? =
         SharedValueFormula.parse(ref)?.color { value }
@@ -43,6 +43,36 @@ class SharedValueFormulaTest {
         assertEquals(0xFF800080.toInt(), color(ref, 150.0))
         assertEquals(0xFF0000FF.toInt(), color(ref, 900.0))
         assertNull(color("__sv:1", 1.0))
+    }
+
+    @Test
+    fun goesOnPastTheStopsWhenToldTo() {
+        val at = { side: String, v: Double -> value("__sv:1|interp:0,100,200:0,1,3$side", 1 to v)!! }
+        assertEquals(listOf(-1.0, 2.0, 5.0), listOf(-100.0, 150.0, 300.0).map { at(":both", it) })
+        assertEquals(listOf(0.0, 5.0), listOf(-100.0, 300.0).map { at(":above", it) })
+        assertEquals(listOf(-1.0, 3.0), listOf(-100.0, 300.0).map { at(":below", it) })
+        assertEquals(listOf(0.0, 3.0), listOf(-100.0, 300.0).map { at("", it) })
+        assertNull(value("__sv:1|interp:0,1:0,1:sideways", 1 to 1.0))
+        assertEquals(4.0, value("__sv:1|interp:1,1:4,5:both", 1 to 0.0)!!, 0.0)
+    }
+
+    @Test
+    fun aNumberThatIsNotOneStaysSo() {
+        assertEquals(0.0, value("__sv:1|sqrt|clamp:0,1|finite", 1 to -4.0)!!, 0.0)
+        assertEquals(0.0, value("__sv:1|sqrt|max:5|finite", 1 to -4.0)!!, 0.0)
+    }
+
+    @Test
+    fun worksItOutAgainWhenANumberChanges() {
+        val formula = SharedValueFormula.parse("__sv:1:3|__sv:2:1|add")!!
+        var second = Double.NaN
+        val numbers = SharedValueFormula.Numbers { if (it == 2) second else Double.NaN }
+        assertEquals(4.0, formula.value(numbers), 0.0)
+        second = 10.0
+        assertEquals(13.0, formula.value(numbers), 0.0)
+        assertEquals(13.0, formula.value(numbers), 0.0)
+        second = Double.NaN
+        assertEquals(4.0, formula.value(numbers), 0.0)
     }
 
     /** Those of `SharedValueFunctionTest.php`, at -7.5 and 2. */

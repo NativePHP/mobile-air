@@ -160,7 +160,9 @@ final class GenericProps: Equatable {
     var debugDescription: String { "\(map)" }
 
     static func == (lhs: GenericProps, rhs: GenericProps) -> Bool {
-        NSDictionary(dictionary: lhs.map).isEqual(to: rhs.map)
+        // SwiftUI compares the props of every node that moves, on every
+        // frame, and those are the same ones until PHP publishes.
+        lhs === rhs || NSDictionary(dictionary: lhs.map).isEqual(to: rhs.map)
     }
 }
 
@@ -243,8 +245,15 @@ final class NativeUINode: Identifiable, Equatable {
     /// a frame rebuilds the view under it, hence `has_context_menu`.
     private static let statelessTypes: Set<String> = [
         "text", "icon", "spacer", "divider", "column", "row", "stack", "pressable",
-        "rect", "circle", "line", "canvas", "top_bar_action",
+        "rect", "circle", "line", "path", "canvas", "top_bar_action",
     ]
+
+    /// The space between its children, or what a shared value bound to it
+    /// makes of that. For the body of a renderer.
+    var gap: CGFloat {
+        let literal = CGFloat(layout?.gap ?? 0)
+        return max(0, SharedValueStore.shared.bound("gap", in: props, initial: literal) ?? literal)
+    }
 
     init(
         id: Int,
@@ -311,6 +320,7 @@ final class NativeUINode: Identifiable, Equatable {
             onPress: onPress, onLongPress: onLongPress,
             children: resolvedChildren
         )
+        node.arrival = arrival
         resolvedCache[key] = node
         return node
     }

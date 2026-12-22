@@ -22,6 +22,43 @@ final class SharedColor
         private readonly array $colors,
     ) {}
 
+    /** Stops a mix that isn't of red, green and blue is drawn with between two of its own. */
+    private const STEPS = 16;
+
+    /**
+     * Stops that lie close enough together for a mix of red, green and blue
+     * to follow the one through `$space`.
+     *
+     * @internal
+     *
+     * @param  list<float>  $input  rising
+     * @param  list<int>  $colors  ARGB, one for each input stop
+     */
+    public static function through(string $space, SharedValue $value, array $input, array $colors): self
+    {
+        if ($space === 'rgb') {
+            return new self($value, $input, $colors);
+        }
+
+        $steps = [$input[0]];
+        $mixed = [$colors[0]];
+
+        for ($i = 1; $i < count($input); $i++) {
+            if ($input[$i] > $input[$i - 1]) {
+                for ($step = 1; $step < self::STEPS; $step++) {
+                    $t = $step / self::STEPS;
+                    $steps[] = $input[$i - 1] + $t * ($input[$i] - $input[$i - 1]);
+                    $mixed[] = ColorSpace::mix($space, $colors[$i - 1], $colors[$i], $t);
+                }
+            }
+
+            $steps[] = $input[$i];
+            $mixed[] = $colors[$i];
+        }
+
+        return new self($value, $steps, $mixed);
+    }
+
     /** ARGB for anything the colour attributes take. */
     public static function parse(string $color): int
     {

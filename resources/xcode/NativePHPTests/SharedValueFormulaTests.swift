@@ -41,6 +41,21 @@ struct SharedValueFormulaTests {
         #expect(color("__sv:1", [1: 1]) == nil)
     }
 
+    @Test func goesOnPastTheStopsWhenToldTo() {
+        func at(_ side: String, _ v: Double) -> Double? { value("__sv:1|interp:0,100,200:0,1,3\(side)", [1: v]) }
+        #expect([-100, 150, 300].map { at(":both", $0) } == [-1, 2, 5])
+        #expect([-100, 300].map { at(":above", $0) } == [0, 5])
+        #expect([-100, 300].map { at(":below", $0) } == [-1, 3])
+        #expect([-100, 300].map { at("", $0) } == [0, 3])
+        #expect(value("__sv:1|interp:0,1:0,1:sideways", [1: 1]) == nil)
+        #expect(value("__sv:1|interp:1,1:4,5:both", [1: 0]) == 4)
+    }
+
+    @Test func aNumberThatIsNotOneStaysSo() {
+        #expect(value("__sv:1|sqrt|clamp:0,1|finite", [1: -4]) == 0)
+        #expect(value("__sv:1|sqrt|max:5|finite", [1: -4]) == 0)
+    }
+
     /// Those of `SharedValueFunctionTest.php`, at -7.5 and 2.
     @Test(arguments: [
         ("__sv:1|let:0|gt:0|get:0|get:0|div:4|if|finite", -1.875),
@@ -76,6 +91,17 @@ struct SharedValueFormulaTests {
         #expect(value("__sv:1|get:3", [1: 1]) == 0)
         #expect(value("__sv:1|interp:1:2|add:nan", [1: 1]) == 1)
         #expect(value("__sv:1|mul:1e300|mul:1e300", [1: 1]) == nil)
+    }
+
+    @Test func followsItsNumbersThoughItKeepsTheLastResult() throws {
+        let formula = try #require(SharedValueFormula("__sv:1|__sv:2:5|mul:2|add"))
+        #expect(formula.value { _ in nil } == nil)
+        #expect(formula.value { [1: 1][$0] } == 11)
+        #expect(formula.value { [1: 1][$0] } == 11)
+        #expect(formula.value { [1: 1, 2: 0][$0] } == 1)
+        #expect(formula.value { [1: 4, 2: 0][$0] } == 4)
+        #expect(formula.value { [1: 1][$0] } == 11)
+        #expect(formula.value { _ in nil } == nil)
     }
 
     @Test func parsesEachReferenceOnceHoweverManyMoveTogether() {

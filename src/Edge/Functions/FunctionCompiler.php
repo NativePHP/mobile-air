@@ -29,6 +29,9 @@ final class FunctionCompiler
     /** How deep functions can call each other. */
     private const DEEPEST = 32;
 
+    /** How many statements one function can go through. */
+    private const LONGEST = 5000;
+
     /** PHP functions of one number that are a step of the same name. */
     private const STEPS = ['abs', 'sqrt', 'exp', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'floor', 'ceil'];
 
@@ -46,10 +49,15 @@ final class FunctionCompiler
     /** @var array<string, mixed> The variables, as far as the function has come. */
     private array $variables = [];
 
+    /** How many statements it has gone through. An `if` with a `return` in it goes through all after it twice. */
+    private int $statements = 0;
+
+    /** @param class-string|null $called what `static` stands for in it */
     private function __construct(
         private readonly ReflectionFunctionAbstract $function,
         private readonly ?FunctionSource $source,
         private readonly ?object $this_,
+        private readonly ?string $called,
         private readonly int $depth,
     ) {}
 
@@ -58,9 +66,16 @@ final class FunctionCompiler
      */
     public static function compile(Closure $function, array $values = []): Expression
     {
-        $result = self::call(new ReflectionFunction($function), array_map(fn (SharedValue $value) => $value->expression(), $values), $function, $values);
+        $reflection = new ReflectionFunction($function);
+        $result = self::call($reflection, array_map(fn (SharedValue $value) => $value->expression(), $values), $function, $values);
 
-        return Expression::step('finite', $result instanceof Expression ? $result : Expression::number((float) $result));
+        return Expression::step('finite', (new self($reflection, null, null, null, 0))->result($result));
+    }
+
+    /** What the whole function gives, where a number that isn't finite is 0. */
+    private function result(mixed $value, ?Syntax $at = null): Expression
+    {
+        return $this->number(is_float($value) && ! is_finite($value) ? 0.0 : $value, $at);
     }
 
     /**
@@ -68,24 +83,31 @@ final class FunctionCompiler
      * @param  Closure|null  $running  the function itself, to try out when more than one is written on its line
      * @param  list<SharedValue>  $values  what to call that with
      */
-    private static function call(ReflectionFunctionAbstract $function, array $arguments, ?Closure $running = null, array $values = [], ?object $this_ = null, int $depth = 0): mixed
+    private static function call(ReflectionFunctionAbstract $function, array $arguments, ?Closure $running = null, array $values = [], ?object $this_ = null, ?string $called = null, int $depth = 0): mixed
     {
         if ($depth > self::DEEPEST) {
             throw new InvalidArgumentException("{$function->getName()}() calls itself, which can't run on the UI thread.");
         }
 
         if ($function->isInternal()) {
-            return (new self($function, null, null, $depth))->builtin($function->getName(), $arguments, null);
+            return (new self($function, null, null, null, $depth))->builtin($function->getName(), $arguments, null);
         }
 
         $this_ ??= $function->getClosureThis();
+        $called = $this_ === null ? $called ?? self::calledClass($function) : $this_::class;
         [$source, $written] = FunctionSource::find($function);
 
         if (count($written) === 1) {
-            return (new self($function, $source, $this_, $depth))->run($written[0], $arguments);
+            return (new self($function, $source, $this_, $called, $depth))->run($written[0], $arguments);
         }
 
-        return self::pick($function, $source, $written, $arguments, $running, $values, $this_, $depth);
+        return self::pick($function, $source, $written, $arguments, $running, $values, $this_, $called, $depth);
+    }
+
+    /** @return class-string|null null as well where PHP can't tell yet, which has `static` refused */
+    private static function calledClass(ReflectionFunctionAbstract $function): ?string
+    {
+        return method_exists($function, 'getClosureCalledClass') ? $function->getClosureCalledClass()?->getName() : null;
     }
 
     /**
@@ -95,15 +117,17 @@ final class FunctionCompiler
      *
      * @param  list<FunctionParser>  $written
      */
-    private static function pick(ReflectionFunctionAbstract $function, FunctionSource $source, array $written, array $arguments, ?Closure $running, array $values, ?object $this_, int $depth): mixed
+    private static function pick(ReflectionFunctionAbstract $function, FunctionSource $source, array $written, array $arguments, ?Closure $running, array $values, ?object $this_, ?string $called, int $depth): mixed
     {
         $results = [];
         $unclear = null;
 
         foreach ($written as $parsed) {
             try {
-                $result = self::expression((new self($function, $source, $this_, $depth))->run($parsed, $arguments));
-                $results[$result->key] = $result;
+                $compiler = new self($function, $source, $this_, $called, $depth);
+                $result = $compiler->run($parsed, $arguments);
+                $result = $running === null ? $compiler->number($result, $parsed->body) : $compiler->result($result, $parsed->body);
+                $results[$result->key()] = $result;
             } catch (InvalidArgumentException $exception) {
                 $unclear ??= $exception;
             }
@@ -121,7 +145,8 @@ final class FunctionCompiler
             throw $unclear;
         }
 
-        throw new InvalidArgumentException("There is more than one function on line {$function->getStartLine()} of {$function->getFileName()}. Put each on a line of its own.", previous: $unclear);
+        throw new InvalidArgumentException("There is more than one function on line {$function->getStartLine()} of {$function->getFileName()}. Put each on a line of its own."
+            .($unclear === null ? '' : " One of them can't run there: {$unclear->getMessage()}"), previous: $unclear);
     }
 
     /**
@@ -169,19 +194,19 @@ final class FunctionCompiler
             throw $parsed->error;
         }
 
-        foreach ($parsed->parameters as $i => [$name, $default]) {
-            $this->variables[$name] = match (true) {
+        foreach ($parsed->parameters as $i => [$name, $default, $type]) {
+            $this->variables[$name] = $this->typed($type, match (true) {
                 array_key_exists($name, $arguments) => $arguments[$name],
                 array_key_exists($i, $arguments) => $arguments[$i],
                 $default !== null => $this->evaluate($default),
                 default => $this->refuse($parsed->body, "the parameter \${$name}, which nothing is passed for"),
-            };
+            });
         }
 
         $this->variables += $this->function->getClosureUsedVariables();
 
         if ($parsed->isArrow) {
-            return $this->evaluate($parsed->body);
+            return $this->typed($parsed->returns, $this->evaluate($parsed->body));
         }
 
         [$returned, $result] = $this->execute([$parsed->body]);
@@ -190,7 +215,13 @@ final class FunctionCompiler
             $this->refuse($parsed->body, 'a function that can end without returning a number');
         }
 
-        return $result;
+        return $this->typed($parsed->returns, $result);
+    }
+
+    /** PHP makes a number what the type of a parameter or function says. */
+    private function typed(?string $type, mixed $value): mixed
+    {
+        return $type !== null && self::isNumber($value) ? $this->cast($type, $value) : $value;
     }
 
     /**
@@ -203,6 +234,10 @@ final class FunctionCompiler
     {
         while ($statements !== []) {
             $statement = array_shift($statements);
+
+            if (++$this->statements > self::LONGEST) {
+                $this->refuse($statement, 'this many `if`s with a `return` in them');
+            }
 
             if ($statement->kind === 'block') {
                 array_unshift($statements, ...$statement->parts);
@@ -231,7 +266,7 @@ final class FunctionCompiler
     private function branch(Syntax $if, array $rest): ?array
     {
         [$condition, $then, $else] = $if->parts;
-        $condition = $this->evaluate($condition);
+        $condition = $this->read($condition);
 
         if (! $condition instanceof Expression) {
             return $this->execute([$condition ? $then : $else, ...$rest]);
@@ -302,7 +337,15 @@ final class FunctionCompiler
             return $condition->data != 0 ? $then : $else;
         }
 
-        return $then->key === $else->key ? $then : Expression::step('if', $condition, $then, $else);
+        return $then->key() === $else->key() ? $then : Expression::step('if', $condition, $then, $else);
+    }
+
+    /** Where a SharedValue itself would be a mistake that PHP lets pass. */
+    private function read(Syntax $syntax): mixed
+    {
+        $value = $this->evaluate($syntax);
+
+        return $value instanceof SharedValue ? $this->number($value, $syntax) : $value;
     }
 
     private function evaluate(Syntax $syntax): mixed
@@ -316,10 +359,10 @@ final class FunctionCompiler
             'name' => $this->named($syntax),
             'assign' => $this->assign($syntax),
             'operator' => $this->operator($syntax),
-            'not' => $this->not($this->evaluate($parts[0])),
-            'minus' => $this->operate('*', $this->evaluate($parts[0]), -1, $syntax),
-            'plus' => $this->evaluate($parts[0]),
-            'cast' => $this->cast($parts[0], $this->evaluate($parts[1])),
+            'not' => $this->not($this->read($parts[0])),
+            'minus' => $this->operate('*', $this->read($parts[0]), -1, $syntax),
+            'plus' => $this->read($parts[0]),
+            'cast' => $this->cast($parts[0], $this->read($parts[1])),
             'ternary' => $this->ternary($syntax),
             'match' => $this->arms($syntax, $this->evaluate($parts[0]), $parts[1]),
             'item' => $this->item($syntax),
@@ -376,24 +419,33 @@ final class FunctionCompiler
     private function operator(Syntax $syntax): mixed
     {
         [$operator, $left, $right] = $syntax->parts;
-        $left = $this->evaluate($left);
 
         // PHP doesn't look at the right side once the left one settles it.
         if ($operator === '??') {
-            return $left ?? $this->evaluate($right);
+            return $this->evaluate($left) ?? $this->evaluate($right);
         }
+
+        $and = in_array($operator, ['&&', 'and'], true);
+
+        if (! $and && ! in_array($operator, ['||', 'or'], true)) {
+            return $this->operate($operator, $this->evaluate($left), $this->evaluate($right), $syntax);
+        }
+
+        $left = $this->read($left);
 
         if (! $left instanceof Expression) {
-            if (in_array($operator, ['&&', 'and'], true) && ! $left) {
-                return false;
-            }
-
-            if (in_array($operator, ['||', 'or'], true) && $left) {
-                return true;
-            }
+            return (bool) $left === $and ? $this->operate($operator, $left, $this->read($right), $syntax) : ! $and;
         }
 
-        return $this->operate($operator, $left, $this->evaluate($right), $syntax);
+        // What the right side does to a variable only counts when PHP would
+        // have come to it.
+        $before = $this->variables;
+        $right = $this->read($right);
+        $this->variables = $and
+            ? $this->merge($left, $this->variables, $before, $syntax)
+            : $this->merge($left, $before, $this->variables, $syntax);
+
+        return $this->operate($operator, $left, $right, $syntax);
     }
 
     private function operate(string $operator, mixed $a, mixed $b, Syntax $at): mixed
@@ -435,6 +487,11 @@ final class FunctionCompiler
     /** Between two values of PHP's. */
     private function constantly(string $operator, mixed $a, mixed $b, Syntax $at): mixed
     {
+        // Only whether there is one can be asked of a SharedValue itself.
+        if (($a instanceof SharedValue && $b !== null) || ($b instanceof SharedValue && $a !== null)) {
+            $this->number($a instanceof SharedValue ? $a : $b, $at);
+        }
+
         if (($operator === '/' && $b == 0) || ($operator === '%' && (int) $b === 0)) {
             return 0;
         }
@@ -462,9 +519,7 @@ final class FunctionCompiler
                 default => $this->refuse($at, "`{$operator}`"),
             };
         } catch (TypeError $error) {
-            $shared = $a instanceof SharedValue || $b instanceof SharedValue;
-
-            $this->refuse($at, $shared ? 'a SharedValue itself (read it with `->value()`)' : lcfirst($error->getMessage()));
+            $this->refuse($at, lcfirst($error->getMessage()));
         }
     }
 
@@ -481,7 +536,7 @@ final class FunctionCompiler
     private function ternary(Syntax $syntax): mixed
     {
         [$condition, $then, $else] = $syntax->parts;
-        $condition = $this->evaluate($condition);
+        $condition = $this->read($condition);
 
         if (! $condition instanceof Expression) {
             return $condition
@@ -534,9 +589,10 @@ final class FunctionCompiler
 
         foreach ($options as $option) {
             $value = $this->evaluate($option);
-            // A comparison is 1 or 0 on the UI thread, where `match (true)` wants true.
+            // A comparison is 1 or 0 on the UI thread, where `match (true)`
+            // wants true. A number is neither true nor false to it.
             $matches = is_bool($subject) && $value instanceof Expression
-                ? ($subject ? $value : $this->not($value))
+                ? (self::isTruth($value) ? ($subject ? $value : $this->not($value)) : false)
                 : $this->operate('===', $subject, $value, $option);
             $condition = $condition === false ? $matches : $this->operate('||', $condition, $matches, $option);
         }
@@ -546,6 +602,16 @@ final class FunctionCompiler
         }
 
         return $this->either($condition, fn () => $this->evaluate($body), fn () => $this->arms($match, $subject, $arms), $match);
+    }
+
+    /** Whether PHP has true or false for it, rather than a number. */
+    private static function isTruth(Expression $value): bool
+    {
+        return match ($value->op) {
+            'number' => $value->data === 0.0 || $value->data === 1.0,
+            'if' => self::isTruth($value->args[1]) && self::isTruth($value->args[2]),
+            default => in_array($value->op, ['not', 'lt', 'lte', 'gt', 'gte', 'eq', 'ne', 'and', 'or'], true),
+        };
     }
 
     private function cast(string $type, mixed $value): mixed
@@ -629,7 +695,7 @@ final class FunctionCompiler
 
         return match (strtolower($class->parts[0])) {
             'self' => $scope ?? $this->refuse($class, 'self'),
-            'static' => $this->this_ !== null ? $this->this_::class : ($scope ?? $this->refuse($class, 'static')),
+            'static' => $this->called ?? $this->refuse($class, 'static'),
             'parent' => ($scope === null ? false : get_parent_class($scope)) ?: $this->refuse($class, 'parent'),
             default => $this->source->className($class->parts[0]),
         };
@@ -686,13 +752,20 @@ final class FunctionCompiler
             $this->refuse($syntax, "{$name}()");
         }
 
-        return $this->inline(new ReflectionMethod($object, $name), array_map($this->evaluate(...), $arguments), $object, $syntax);
+        // A private method of the class it's written in comes before one of
+        // the same name in a class that extends it.
+        $scope = $this->scope();
+        $own = $scope !== null && $object instanceof $scope && method_exists($scope, $name) ? new ReflectionMethod($scope, $name) : null;
+
+        return $this->inline($own?->isPrivate() ? $own : new ReflectionMethod($object, $name), array_map($this->evaluate(...), $arguments), $object, $syntax);
     }
 
     private function staticCall(Syntax $syntax): mixed
     {
-        [$class, $name, $arguments] = $syntax->parts;
-        $class = $this->className($class);
+        [$written, $name, $arguments] = $syntax->parts;
+        $class = $this->className($written);
+        // These three keep to the class that was called.
+        $forwards = $written->kind === 'name' && in_array(strtolower($written->parts[0]), ['self', 'static', 'parent'], true);
 
         if (is_a($class, SharedValue::class, true) && in_array($name, ['keyboard', 'tiltX', 'tiltY'], true)) {
             return SharedValue::{$name}();
@@ -707,6 +780,7 @@ final class FunctionCompiler
             array_map($this->evaluate(...), $arguments),
             $this->this_ instanceof $class ? $this->this_ : null,
             $syntax,
+            $forwards ? $this->called : $class,
         );
     }
 
@@ -730,7 +804,7 @@ final class FunctionCompiler
     }
 
     /** Another function of the app's, translated in place. */
-    private function inline(ReflectionFunctionAbstract $function, array $arguments, ?object $this_, Syntax $at): mixed
+    private function inline(ReflectionFunctionAbstract $function, array $arguments, ?object $this_, Syntax $at, ?string $called = null): mixed
     {
         if ($function->isInternal()) {
             return $function instanceof ReflectionMethod
@@ -738,7 +812,7 @@ final class FunctionCompiler
                 : $this->builtin($function->getName(), $arguments, $at);
         }
 
-        return self::call($function, $arguments, this_: $this_, depth: $this->depth + 1);
+        return self::call($function, $arguments, this_: $this_, called: $called, depth: $this->depth + 1);
     }
 
     /** @param array<int|string, mixed> $arguments */
@@ -752,6 +826,12 @@ final class FunctionCompiler
 
         if (in_array($name, ['min', 'max'], true) && count($arguments) === 1 && is_array($arguments[0]) && $arguments[0] !== []) {
             $arguments = array_values($arguments[0]);
+        }
+
+        foreach ($arguments as $argument) {
+            if ($argument instanceof SharedValue) {
+                $this->number($argument, $at);
+            }
         }
 
         $moves = array_filter($arguments, fn (mixed $argument) => $argument instanceof Expression) !== [];
@@ -770,7 +850,7 @@ final class FunctionCompiler
         return match ($name) {
             'min', 'max' => array_reduce(array_slice($numbers, 1), fn (Expression $so, Expression $next) => Expression::step($name, $so, $next), $a),
             'round' => $this->round($a, $b, $at),
-            'log' => $b === null ? Expression::step('log', $a) : Expression::step('div', Expression::step('log', $a), $b->op === 'number' ? log($b->data) : Expression::step('log', $b)),
+            'log' => $b === null ? Expression::step('log', $a) : Expression::step('div', Expression::step('log', $a), Expression::step('log', $b)),
             'log10' => Expression::step('div', Expression::step('log', $a), M_LN10),
             'pow' => Expression::step('pow', $a, $b),
             'fmod' => Expression::step('mod', $a, $b),
@@ -822,11 +902,6 @@ final class FunctionCompiler
     private static function isNumber(mixed $value): bool
     {
         return $value instanceof Expression || is_int($value) || is_bool($value) || (is_float($value) && is_finite($value));
-    }
-
-    private static function expression(mixed $value): Expression
-    {
-        return $value instanceof Expression ? $value : Expression::number((float) $value);
     }
 
     private function refuse(?Syntax $at, string $what): never

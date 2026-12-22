@@ -19,8 +19,10 @@ final class Expression
         'lt' => 'gt', 'gt' => 'lt', 'lte' => 'gte', 'gte' => 'lte',
     ];
 
-    /** The same for every expression that is the same sum. */
-    public readonly string $key;
+    private ?string $key = null;
+
+    /** Whether two things that move come together somewhere in it. Only then can a part of it be in there twice. */
+    public readonly bool $joins;
 
     /**
      * @param  string  $op  `value` for a shared value, `number`, or a step of `Program`
@@ -32,10 +34,24 @@ final class Expression
         public readonly array $args = [],
         public readonly mixed $data = null,
     ) {
-        $this->key = md5(json_encode([
-            $op,
-            $data instanceof SharedValue ? $data->id : $data,
-            array_map(fn (self $arg) => $arg->key, $args),
+        $moving = 0;
+        $joins = false;
+
+        foreach ($args as $arg) {
+            $moving += $arg->op === 'number' ? 0 : 1;
+            $joins = $joins || $arg->joins;
+        }
+
+        $this->joins = $joins || $moving > 1;
+    }
+
+    /** The same for every expression that is the same sum. */
+    public function key(): string
+    {
+        return $this->key ??= md5(json_encode([
+            $this->op,
+            $this->data instanceof SharedValue ? $this->data->id : $this->data,
+            array_map(fn (self $arg) => $arg->key(), $this->args),
         ], JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
     }
 
@@ -65,9 +81,10 @@ final class Expression
         return new self($op, $args);
     }
 
-    public function interpolate(array $input, array $output): self
+    /** @param 'below'|'above'|'both'|null $extend on which side of the stops it goes on */
+    public function interpolate(array $input, array $output, ?string $extend = null): self
     {
-        return new self('interp', [$this], [$input, $output]);
+        return new self('interp', [$this], [$input, $output, $extend]);
     }
 
     public function clamp(float $min, float $max): self

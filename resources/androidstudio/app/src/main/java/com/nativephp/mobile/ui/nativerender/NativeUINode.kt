@@ -339,6 +339,13 @@ data class NativeUINode(
      */
     @Transient val hasResponsiveChildren: Boolean = children.any { it.variants.isNotEmpty() }
 
+    /** The room between its children, which may follow a shared value. */
+    val gap: Float
+        get() {
+            val literal = layout?.gap ?: 0f
+            return (SharedValueStore.bound("gap", props, literal) ?: literal).coerceAtLeast(0f)
+        }
+
     /**
      * When the node was added, if it has an `enter`. Set before the tree is
      * shown (see [NodeArrival.mark]).

@@ -99,9 +99,12 @@ private fun registerCoreContextBridgeFunctions(registry: BridgeFunctionRegistry,
     registry.register("UI.SetTransition", UIFunctions.SetTransition())
 
     // SharedValue.*: motions PHP starts on a SharedValue, played on the main
-    // thread. iOS twin: Bridge/Functions/SharedValueFunctions.swift.
+    // thread, and the values it watches. iOS twin: Bridge/Functions/SharedValueFunctions.swift.
     registry.register("SharedValue.Animate", SharedValueFunctions.Animate())
     registry.register("SharedValue.Stop", SharedValueFunctions.Stop())
+    registry.register("SharedValue.Watch", SharedValueFunctions.Watch())
+    registry.register("SharedValue.Heard", SharedValueFunctions.Heard())
+    registry.register("SharedValue.Unwatch", SharedValueFunctions.Unwatch())
 
     // Performance tracking
     registry.register("Perf.Enable", PerfFunctions.Enable())

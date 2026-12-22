@@ -26,7 +26,7 @@ use InvalidArgumentException;
  * Immutable: `delay()` and `repeat()` return a new Motion, so one can be
  * kept and reused. With Reduce Motion (iOS) or animations removed (Android)
  * the value goes straight to where the motion ends, and one that repeats
- * forever doesn't start.
+ * forever doesn't start, unless the motion is `essential()`.
  */
 final class Motion
 {
@@ -43,6 +43,7 @@ final class Motion
         private readonly ?int $times = 1,
         private readonly bool $reverse = false,
         private readonly int $wait = 0,
+        private readonly bool $essential = false,
     ) {}
 
     /**
@@ -50,8 +51,9 @@ final class Motion
      *
      * The easing is `linear`, `ease-in`, `ease-out` or `ease-in-out`; one of
      * the last three with `-back`, `-bounce` or `-elastic` behind it, such as
-     * `ease-out-bounce`; `steps(4)` to jump there in four; the four numbers of
-     * a CSS cubic-bezier(); or a closure of your own that maps time (0 to 1)
+     * `ease-out-bounce`; `spring`, or `spring(0.5)` for one that bounces more;
+     * `steps(4)` to jump there in four; the four numbers of a CSS
+     * cubic-bezier(); or a closure of your own that maps time (0 to 1)
      * to progress. PHP calls the closure here, not on every frame:
      *
      *     Motion::timing(200, easing: fn (float $t) => $t ** 3);
@@ -72,9 +74,30 @@ final class Motion
      * Spring to `$to`. Higher stiffness is faster, lower damping bounces
      * more. Without a `$velocity` (units per second) it carries on at the
      * speed the value already has, so interrupting a motion stays smooth.
+     *
+     * Or say how it should feel, in place of stiffness and damping: about how
+     * many `$ms` it takes, and how much it bounces, from 0 (not at all) to 1
+     * (without end):
+     *
+     *     Motion::spring(200, ms: 500, bounce: 0.3);
+     *
+     * Without `$overshoot` it stops the moment it gets there.
      */
-    public static function spring(float $to, float $stiffness = 200, float $damping = 20, float $mass = 1, ?float $velocity = null): self
+    public static function spring(float $to, float $stiffness = 200, float $damping = 20, float $mass = 1, ?float $velocity = null, ?int $ms = null, ?float $bounce = null, bool $overshoot = true): self
     {
+        if ($ms !== null || $bounce !== null) {
+            $ms ??= 500;
+            $bounce ??= 0.0;
+
+            if ($ms <= 0 || ! ($bounce >= 0 && $bounce < 1)) {
+                throw new InvalidArgumentException("A spring's ms must be above 0, and its bounce from 0 up to 1.");
+            }
+
+            $speed = 2 * M_PI / ($ms / 1000);
+            $stiffness = $mass * $speed ** 2;
+            $damping = $mass * $speed * 2 * (1 - $bounce);
+        }
+
         foreach (['stiffness' => $stiffness, 'damping' => $damping, 'mass' => $mass] as $name => $value) {
             if (! is_finite($value) || $value <= 0) {
                 throw new InvalidArgumentException("A spring's {$name} must be above 0.");
@@ -93,6 +116,10 @@ final class Motion
             $step['velocity'] = self::finite($velocity, 'velocity');
         }
 
+        if (! $overshoot) {
+            $step['overshoot'] = false;
+        }
+
         return new self([$step]);
     }
 
@@ -103,11 +130,12 @@ final class Motion
      *
      *     $this->x->animate(Motion::decay(min: 0, max: 300));
      *
-     * It stops dead at `$min` and `$max`. `$deceleration` is the share of the
+     * It stops dead at `$min` and `$max`, or with `$rubberBand` runs past them
+     * a little and springs back, as a list does at its end. `$deceleration` is the share of the
      * speed left after each millisecond; 0.998 is what iOS lists use, and
      * 0.99 stops sooner.
      */
-    public static function decay(?float $velocity = null, float $deceleration = 0.998, ?float $min = null, ?float $max = null): self
+    public static function decay(?float $velocity = null, float $deceleration = 0.998, ?float $min = null, ?float $max = null, bool $rubberBand = false): self
     {
         if (! ($deceleration > 0 && $deceleration < 1)) {
             throw new InvalidArgumentException('A deceleration must be between 0 and 1.');
@@ -123,15 +151,18 @@ final class Motion
             throw new InvalidArgumentException("A decay's min cannot be above its max.");
         }
 
-        return new self([['kind' => 'decay', 'deceleration' => $deceleration, ...$limits]]);
+        return new self([['kind' => 'decay', 'deceleration' => $deceleration, ...$limits, ...($rubberBand ? ['rubberBand' => true] : [])]]);
     }
 
     /** Play motions one after the other, each from where the last one ended. */
     public static function sequence(self ...$motions): self
     {
         $steps = [];
+        $essential = false;
 
         foreach ($motions as $motion) {
+            $essential = $essential || $motion->essential;
+
             if ($motion->times !== 1) {
                 throw new InvalidArgumentException('A repeating motion cannot be part of a sequence. Repeat the whole sequence instead.');
             }
@@ -147,7 +178,7 @@ final class Motion
             throw new InvalidArgumentException('A sequence can have at most '.self::MAX_STEPS.' steps, delays included.');
         }
 
-        return new self($steps);
+        return new self($steps, essential: $essential);
     }
 
     /**
@@ -159,14 +190,14 @@ final class Motion
         self::duration($ms);
 
         if ($this->times !== 1) {
-            return new self($this->steps, $this->times, $this->reverse, $this->wait + $ms);
+            return new self($this->steps, $this->times, $this->reverse, $this->wait + $ms, $this->essential);
         }
 
         if (count($this->steps) >= self::MAX_STEPS) {
             throw new InvalidArgumentException('A sequence can have at most '.self::MAX_STEPS.' steps, delays included.');
         }
 
-        return new self([['kind' => 'wait', 'ms' => $ms], ...$this->steps]);
+        return new self([['kind' => 'wait', 'ms' => $ms], ...$this->steps], essential: $this->essential);
     }
 
     /**
@@ -191,7 +222,17 @@ final class Motion
             throw new InvalidArgumentException('A decay cannot play backwards.');
         }
 
-        return new self($this->steps, $times, $reverse, $this->wait);
+        return new self($this->steps, $times, $reverse, $this->wait, $this->essential);
+    }
+
+    /**
+     * Play it with Reduce Motion on (iOS) or animations removed (Android)
+     * too. Only for one that says something by moving, such as a countdown:
+     * people turn those settings on because movement makes them unwell.
+     */
+    public function essential(): self
+    {
+        return new self($this->steps, $this->times, $this->reverse, $this->wait, true);
     }
 
     /** Whether it repeats forever. */
@@ -226,7 +267,7 @@ final class Motion
     /**
      * What `SharedValue.Animate` takes. `times` is 0 for forever.
      *
-     * @return array{steps: list<array<string, mixed>>, times: int, reverse: bool, wait: int}
+     * @return array{steps: list<array<string, mixed>>, times: int, reverse: bool, wait: int, essential?: true}
      */
     public function toArray(): array
     {
@@ -235,6 +276,7 @@ final class Motion
             'times' => $this->times ?? 0,
             'reverse' => $this->reverse,
             'wait' => $this->wait,
+            ...($this->essential ? ['essential' => true] : []),
         ];
     }
 

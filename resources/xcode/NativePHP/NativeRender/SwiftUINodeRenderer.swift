@@ -465,7 +465,13 @@ struct NodeView: View, Equatable {
     }
 
     var body: some View {
-        ResolvedNodeView(node: node.resolved(forWidth: windowWidth > 0 ? windowWidth : availableWidth))
+        let node = node.resolved(forWidth: windowWidth > 0 ? windowWidth : availableWidth)
+
+        if NodeMarginModifier.props.contains(where: { node.props.has($0) }) {
+            ResolvedNodeView(node: node).modifier(NodeMarginModifier(layout: node.layout, props: node.props))
+        } else {
+            ResolvedNodeView(node: node)
+        }
     }
 
     /// SwiftUI's `equatable()`, which every renderer puts around a child,
@@ -520,15 +526,26 @@ struct ResolvedNodeView: View, Equatable {
             // `NodeDecorationsModifier`).
             laidOut
                 .modifier(NodeDecorationsModifier(node: node, decorations: decorations))
-                .modifier(NodeLayoutAnimationModifier(signature: node.structureSignature))
+                .modifier(NodeLayoutAnimationModifier(signature: node.structureSignature, props: node.props))
         } else {
             laidOut.modifier(NodeDecorationsModifier(node: node, decorations: decorations))
         }
     }
 
+    /// Measured before anything is drawn around it, so its transforms don't
+    /// count for its size.
     @ViewBuilder
     private var laidOut: some View {
-        if hasBoundSize {
+        if let measure = NodeMeasureModifier(props: node.props) {
+            sized.modifier(measure)
+        } else {
+            sized
+        }
+    }
+
+    @ViewBuilder
+    private var sized: some View {
+        if hasBoundLayout {
             // As a modifier, so that a frame of the value only runs its body
             // and not this view's, which would build the content again.
             content.modifier(layoutModifier)
@@ -537,8 +554,12 @@ struct ResolvedNodeView: View, Equatable {
         }
     }
 
-    private var hasBoundSize: Bool {
-        node.props.has("width_sv") || node.props.has("height_sv")
+    private static let boundLayout = [
+        "width_sv", "height_sv", "padding-top_sv", "padding-right_sv", "padding-bottom_sv", "padding-left_sv",
+    ]
+
+    private var hasBoundLayout: Bool {
+        Self.boundLayout.contains { node.props.has($0) }
     }
 
     private var layoutModifier: NodeLayoutModifier {
@@ -549,7 +570,7 @@ struct ResolvedNodeView: View, Equatable {
             safeAreaTop: safeAreaTop,
             safeAreaBottom: safeAreaBottom,
             alwaysPads: node.keepsState,
-            boundProps: hasBoundSize ? node.props : nil
+            boundProps: hasBoundLayout ? node.props : nil
         )
     }
 
@@ -577,7 +598,7 @@ struct ResolvedNodeView: View, Equatable {
                 direction: dir,
                 justify: node.layout?.justifyContent ?? JustifyContent.start,
                 align: node.layout?.alignItems ?? AlignItems.stretch,
-                gap: CGFloat(node.layout?.gap ?? 0),
+                gap: node.gap,
                 wrap: node.layout?.flexWrap ?? 0,
                 childNodes: node.children
             ) {
@@ -654,24 +675,25 @@ struct NodeDecorations: OptionSet {
             insert(.fill)
         }
         if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv")
-            || node.layout?.overflow == Overflow.hidden {
+            || node.layout?.overflow == NodeOverflow.hidden {
             insert(.clip)
         }
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
             insert(.glass)
         }
-        if (style?.borderWidth ?? 0) > 0 {
+        if (style?.borderWidth ?? 0) > 0 || props.has("border-width_sv") {
             insert(.border)
         }
-        if (style?.elevation ?? 0) > 0 {
+        if (style?.elevation ?? 0) > 0 || props.has("elevation_sv") {
             insert(.shadow)
         }
-        if props.getFloat("glow_radius", default: 0) > 0, props.getFloat("glow_opacity", default: 0) > 0 {
+        if props.getFloat("glow_radius", default: 0) > 0 || props.has("glow_radius_sv"),
+           props.getFloat("glow_opacity", default: 0) > 0 || props.has("glow_opacity_sv") {
             // The glow's halos come out a shade different without the
             // (clear) elevation shadow in front of them.
             insert([.shadow, .glow])
         }
-        if props.getFloat("blur", default: 0) > 0 {
+        if props.getFloat("blur", default: 0) > 0 || props.has("blur_sv") {
             insert(.blur)
         }
 
@@ -750,7 +772,7 @@ private struct NodeDecorationsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .modifier(NodeStyleModifier(style: node.style, props: node.props, nodeType: node.type, clipsOverflow: node.layout?.overflow == Overflow.hidden, decorations: decorations))
+            .modifier(NodeStyleModifier(style: node.style, props: node.props, nodeType: node.type, clipsOverflow: node.layout?.overflow == NodeOverflow.hidden, decorations: decorations))
             // Opt-in text selection (`select-text` / `select-none`). Applied at
             // the node level so it propagates to descendant Text (SwiftUI's
             // `.textSelection` is inherited) — container-scoped like Android's

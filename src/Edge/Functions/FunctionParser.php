@@ -41,8 +41,11 @@ final class FunctionParser
 
     public readonly bool $isArrow;
 
-    /** @var list<array{string, Syntax|null}> The parameters, with their defaults. */
+    /** @var list<array{string, Syntax|null, string|null}> The parameters, with their defaults and types. */
     public array $parameters = [];
+
+    /** The type it returns. */
+    public ?string $returns = null;
 
     /** @var list<string> What a closure takes along with `use`. */
     public array $uses = [];
@@ -85,15 +88,17 @@ final class FunctionParser
         $this->expect('(');
 
         while (! $this->accept(')')) {
+            $type = '';
+
             while (! $this->peek()->is(T_VARIABLE)) {
                 if ($this->is('&') || $this->is('...') || $this->is('#[')) {
                     $this->refuse('this parameter');
                 }
 
-                $this->take();
+                $type .= $this->take()->text;
             }
 
-            $this->parameters[] = [substr($this->take()->text, 1), $this->accept('=') ? $this->expression() : null];
+            $this->parameters[] = [substr($this->take()->text, 1), $this->accept('=') ? $this->expression() : null, self::number($type)];
             $this->accept(',');
         }
 
@@ -110,18 +115,29 @@ final class FunctionParser
             }
         }
 
-        // The type it returns.
+        $type = '';
+
         while (! $this->is($this->isArrow ? '=>' : '{')) {
             if ($this->is(';')) {
                 $this->refuse('a function without a body');
             }
 
-            $this->take();
+            $type .= $this->take()->text;
         }
+
+        $this->returns = self::number(ltrim($type, ':'));
 
         if ($this->isArrow) {
             $this->take();
         }
+    }
+
+    /** The type as a cast, for one that makes a number another. */
+    private static function number(string $type): ?string
+    {
+        $type = strtolower(ltrim($type, '?'));
+
+        return in_array($type, ['int', 'bool', 'float'], true) ? $type : null;
     }
 
     /** `block`: statements. */

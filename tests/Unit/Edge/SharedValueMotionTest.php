@@ -276,4 +276,66 @@ it('registers the bridge functions on both platforms', function (string $functio
         ->toContain('registry.register("'.$function.'"')
         ->and(file_get_contents($root.'androidstudio/app/src/main/java/com/nativephp/mobile/bridge/BridgeFunctionRegistration.kt'))
         ->toContain('registry.register("'.$function.'"');
-})->with(['SharedValue.Animate', 'SharedValue.Stop']);
+})->with(['SharedValue.Animate', 'SharedValue.Stop', 'SharedValue.Watch', 'SharedValue.Heard', 'SharedValue.Unwatch']);
+
+// ── Sides left open, and lines that go on ───────────
+
+it('leaves a side of clamp() open with INF', function () {
+    $x = SharedValue::make(500);
+
+    expect((string) $x->clamp(0, INF))->toBe("__sv:{$x->id}|max:0")
+        ->and((string) $x->clamp(-INF, 100))->toBe("__sv:{$x->id}|min:100")
+        ->and($x->clamp(-INF, INF)->value())->toBe(500.0)
+        ->and($x->clamp(0, INF)->value())->toBe(500.0);
+});
+
+it('says what is wrong with a number that is not finite', function (Closure $make) {
+    expect(fn () => $make(SharedValue::make()))->toThrow(InvalidArgumentException::class);
+})->with([
+    'a bound' => [fn (SharedValue $x) => $x->clamp(NAN, 1)],
+    'a factor' => [fn (SharedValue $x) => $x->multiply(INF)],
+    'a stop' => [fn (SharedValue $x) => $x->interpolate([0, INF], [0, 1])],
+]);
+
+it('goes on past the stops when told to', function (float $at, bool|string $extend, float $expected) {
+    expect(SharedValue::make($at)->interpolate([0, 100, 200], [0, 1, 3], extend: $extend)->value())->toBe($expected);
+})->with([
+    [300, true, 5.0], [-100, true, -1.0], [150, true, 2.0],
+    [300, 'above', 5.0], [-100, 'above', 0.0],
+    [300, 'below', 3.0], [-100, 'below', -1.0],
+    [300, false, 3.0], [-100, false, 0.0],
+]);
+
+it('writes down which side goes on', function () {
+    $x = SharedValue::make();
+
+    expect((string) $x->interpolate([0, 1], [0, 2], extend: true))->toBe("__sv:{$x->id}|interp:0,1:0,2:both")
+        ->and((string) $x->interpolate([0, 1], [0, 2]))->toBe("__sv:{$x->id}|interp:0,1:0,2");
+});
+
+// ── More to say about a motion ──────────────────────
+
+it('springs by how long it takes and how much it bounces', function () {
+    $step = Motion::spring(10, ms: 500, bounce: 0.3)->toArray()['steps'][0];
+
+    // SwiftUI's spring(duration: 0.5, bounce: 0.3).
+    expect($step['stiffness'])->toEqualWithDelta(157.9137, 0.001)
+        ->and($step['damping'])->toEqualWithDelta(17.5929, 0.001)
+        ->and($step)->not->toHaveKey('overshoot');
+});
+
+it('sends the options of a motion only when they are used', function () {
+    expect(Motion::spring(10, overshoot: false)->toArray()['steps'][0]['overshoot'])->toBeFalse()
+        ->and(Motion::decay(10, max: 5, rubberBand: true)->toArray()['steps'][0]['rubberBand'])->toBeTrue()
+        ->and(Motion::spring(10)->toArray())->not->toHaveKey('essential')
+        ->and(Motion::spring(10)->essential()->delay(5)->repeat(2)->toArray()['essential'])->toBeTrue()
+        ->and(Motion::sequence(Motion::spring(1), Motion::spring(2)->essential())->toArray()['essential'])->toBeTrue();
+});
+
+it('rejects springs that would never rest', function (Closure $make) {
+    expect($make)->toThrow(InvalidArgumentException::class);
+})->with([
+    'no time' => [fn () => Motion::spring(1, ms: 0)],
+    'bouncing forever' => [fn () => Motion::spring(1, bounce: 1)],
+    'negative' => [fn () => Motion::spring(1, bounce: -0.5)],
+]);

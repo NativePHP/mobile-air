@@ -20,12 +20,14 @@ import org.json.JSONObject
  *
  * @property times null repeats forever
  * @property wait seconds before the first round
+ * @property essential plays with animations removed too
  */
 internal class SharedValueMotion private constructor(
     val steps: List<Step>,
     val times: Int?,
     val reverse: Boolean,
     val wait: Double,
+    val essential: Boolean,
 ) {
     sealed interface Step {
         /** Null for a step that isn't given where to end. */
@@ -40,23 +42,34 @@ internal class SharedValueMotion private constructor(
             override fun headingFor(target: Double) = Timing(target, duration, easing)
         }
 
-        /** Without a velocity it carries on at the speed the value has. */
+        /**
+         * Without a velocity it carries on at the speed the value has.
+         * Without [overshoot] it ends the moment it gets to its target.
+         */
         class Spring(
             override val target: Double,
             val stiffness: Double,
             val damping: Double,
             val mass: Double,
             val velocity: Double?,
+            val overshoot: Boolean = true,
         ) : Step {
             override val takesTime get() = true
-            override fun headingFor(target: Double) = Spring(target, stiffness, damping, mass, velocity)
+            override fun headingFor(target: Double) = Spring(target, stiffness, damping, mass, velocity, overshoot)
         }
 
         /**
          * Slows down from a speed, by default the one the value has. [rate]
-         * is how much of it goes per second, as the exponent of e.
+         * is how much of it goes per second, as the exponent of e. With a
+         * [rubberBand] it runs past its limits and springs back to them.
          */
-        class Decay(val velocity: Double?, val rate: Double, val low: Double?, val high: Double?) : Step {
+        class Decay(
+            val velocity: Double?,
+            val rate: Double,
+            val low: Double?,
+            val high: Double?,
+            val rubberBand: Boolean = false,
+        ) : Step {
             override val takesTime get() = true
 
             fun end(start: Double, velocity: Double): Double = clamp(start + velocity / rate)
@@ -114,6 +127,7 @@ internal class SharedValueMotion private constructor(
                 times = times.takeIf { it != 0 },
                 reverse = reverse,
                 wait = wait / 1000,
+                essential = parameters["essential"] as? Boolean ?: false,
             )
         }
 
@@ -131,14 +145,18 @@ internal class SharedValueMotion private constructor(
                     val stiffness = number(raw.opt("stiffness"))?.takeIf { it > 0 } ?: return null
                     val damping = number(raw.opt("damping"))?.takeIf { it > 0 } ?: return null
                     val mass = number(raw.opt("mass"))?.takeIf { it > 0 } ?: return null
-                    return Step.Spring(to, stiffness, damping, mass, number(raw.opt("velocity")))
+                    return Step.Spring(
+                        to, stiffness, damping, mass, number(raw.opt("velocity")), raw.optBoolean("overshoot", true),
+                    )
                 }
                 "decay" -> {
                     val deceleration = number(raw.opt("deceleration"))?.takeIf { it > 0 && it < 1 } ?: return null
                     val low = number(raw.opt("min"))
                     val high = number(raw.opt("max"))
                     if (low != null && high != null && low > high) return null
-                    return Step.Decay(number(raw.opt("velocity")), -1000 * ln(deceleration), low, high)
+                    return Step.Decay(
+                        number(raw.opt("velocity")), -1000 * ln(deceleration), low, high, raw.optBoolean("rubberBand"),
+                    )
                 }
                 "wait" -> return Step.Wait((number(raw.opt("ms"))?.takeIf { it >= 0 } ?: return null) / 1000)
                 else -> return null
@@ -231,8 +249,9 @@ internal class SharedValueRun(
                 return null
             }
             is SharedValueMotion.Step.Spring -> {
-                val state = springState(stepStart - step.target, step.velocity ?: stepVelocity, step, elapsed)
-                if (!state.settled) {
+                val offset = stepStart - step.target
+                val state = springState(offset, step.velocity ?: stepVelocity, step, elapsed)
+                if (!state.settled && (step.overshoot || state.offset * offset > 0)) {
                     value = step.target + state.offset
                     velocity = state.velocity
                     return null
@@ -246,6 +265,9 @@ internal class SharedValueRun(
                 val left = exp(-step.rate * elapsed)
                 val position = stepStart + v0 / step.rate * (1 - left)
                 val bounded = step.clamp(position)
+                if (step.rubberBand && (bounded != position || step.clamp(stepStart) != stepStart)) {
+                    return playRubberBand(step, v0)
+                }
                 // Done at a limit, or a thousandth from where it is going.
                 if (v0 != 0.0 && left > 0.001 && bounded == position) {
                     value = position
@@ -257,6 +279,18 @@ internal class SharedValueRun(
                 return 0.0
             }
         }
+    }
+
+    /** A decay that is, or began, past a limit. It springs back with the speed it had there. */
+    private fun playRubberBand(step: SharedValueMotion.Step.Decay, v0: Double): Double? {
+        val nearest = step.clamp(stepStart)
+        val limit = if (nearest != stepStart) nearest else step.end(stepStart, v0)
+        // How much of the speed was left at the limit.
+        val left = if (nearest != stepStart) 1.0 else 1 - (limit - stepStart) * step.rate / v0
+        val state = springState(stepStart + v0 / step.rate * (1 - left) - limit, v0 * left, RUBBER_BAND, max(0.0, elapsed + ln(left) / step.rate))
+        value = if (state.settled) limit else limit + state.offset
+        velocity = if (state.settled) 0.0 else state.velocity
+        return if (state.settled) 0.0 else null
     }
 
     private fun startRound() {
@@ -286,6 +320,9 @@ internal class SharedValueRun(
          * ones, and time over this is dropped rather than caught up with.
          */
         const val STEPS_PER_ADVANCE = 1024
+
+        /** Brings a value back to a limit, without swinging past it. */
+        val RUBBER_BAND = SharedValueMotion.Step.Spring(0.0, stiffness = 120.0, damping = 22.0, mass = 1.0, velocity = null)
     }
 }
 
@@ -360,6 +397,19 @@ internal sealed interface SharedValueEasing {
 
     companion object {
         private const val MAX_ENTRIES = 512
+        private val known = HashMap<String, SharedValueEasing>()
+
+        /** The easing PHP wrote into a prop, null without one. Main thread only. */
+        fun named(prop: String, props: GenericProps): SharedValueEasing? {
+            val json = props.getString(prop, "")
+            if (json.isEmpty()) return null
+            known[json]?.let { return it }
+
+            val easing = runCatching { JSONObject(json) }.getOrNull()?.let(::parse) ?: return null
+            if (known.size >= 256) known.clear()
+            known[json] = easing
+            return easing
+        }
 
         fun parse(raw: JSONObject): SharedValueEasing? {
             val table = raw.optJSONArray("table")

@@ -3,8 +3,9 @@ import Foundation
 /// Bridge functions behind `Native\Mobile\Edge\SharedValue`.
 /// Namespace: "SharedValue.*"
 ///
-/// Both answer at once. The value moves on the main thread, and PHP isn't
-/// told about its frames, only about its end when it asked with a token.
+/// All answer at once. The value moves on the main thread, and PHP isn't
+/// told about its frames, only about its end when it asked with a token, and
+/// about changes of what it watches.
 ///
 /// Android twin: `bridge/functions/SharedValueFunctions.kt`.
 enum SharedValueFunctions {
@@ -18,7 +19,7 @@ enum SharedValueFunctions {
     ///   - from: (optional) float, where to start instead of where it is
     ///   - token: (optional) string, posted to PHP in `__sharedValueFinished`
     ///     once the motion has reached its end
-    ///   - steps, times, reverse, wait: see `Motion::toArray()` in PHP
+    ///   - steps, times, reverse, wait, essential: see `Motion::toArray()` in PHP
     /// Returns:
     ///   - success: boolean, false when the motion isn't a valid one
     class Animate: BridgeFunction {
@@ -59,5 +60,68 @@ enum SharedValueFunctions {
 
             return ["success": true]
         }
+    }
+
+    // MARK: - SharedValue.Watch
+
+    /// Tell PHP when a value, or a formula of values, changes. Posted in
+    /// `__sharedValueChanged` with the token and the new value.
+    /// Parameters:
+    ///   - token: string
+    ///   - ref: string, see `SharedValueFormula`
+    ///   - value: float, what PHP takes it to be now
+    /// Returns:
+    ///   - success: boolean
+    class Watch: BridgeFunction {
+        func execute(parameters: [String: Any]) throws -> [String: Any] {
+            guard let token = parameters["token"] as? String,
+                  let ref = parameters["ref"] as? String,
+                  let value = SharedValueMotion.number(parameters["value"]) else {
+                return ["success": false, "error": "Invalid watch"]
+            }
+
+            DispatchQueue.main.async {
+                SharedValueWatcher.shared.watch(token, ref, last: value)
+            }
+
+            return ["success": true]
+        }
+    }
+
+    // MARK: - SharedValue.Heard
+
+    /// PHP is done with the last change of what it watches, and can take
+    /// the next.
+    /// Parameters:
+    ///   - token: string
+    /// Returns:
+    ///   - success: boolean
+    class Heard: BridgeFunction {
+        func execute(parameters: [String: Any]) throws -> [String: Any] {
+            SharedValueFunctions.withToken(parameters) { SharedValueWatcher.shared.heard($0) }
+        }
+    }
+
+    // MARK: - SharedValue.Unwatch
+
+    /// Stop telling PHP about a value.
+    /// Parameters:
+    ///   - token: string
+    /// Returns:
+    ///   - success: boolean
+    class Unwatch: BridgeFunction {
+        func execute(parameters: [String: Any]) throws -> [String: Any] {
+            SharedValueFunctions.withToken(parameters) { SharedValueWatcher.shared.unwatch($0) }
+        }
+    }
+
+    fileprivate static func withToken(_ parameters: [String: Any], _ act: @escaping (String) -> Void) -> [String: Any] {
+        guard let token = parameters["token"] as? String else {
+            return ["success": false, "error": "Missing token"]
+        }
+
+        DispatchQueue.main.async { act(token) }
+
+        return ["success": true]
     }
 }

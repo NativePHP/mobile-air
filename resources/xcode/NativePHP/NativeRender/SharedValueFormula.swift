@@ -21,7 +21,9 @@ struct SharedValueFormula {
     private enum Token {
         case value(id: Int, initial: Double?)
         case number(Double)
-        case interpolate(input: [Double], output: [Double])
+        /// Goes on past the first or the last stop along the same line when
+        /// told to.
+        case interpolate(input: [Double], output: [Double], below: Bool, above: Bool)
         case clamp(min: Double, max: Double)
         case one(One)
         /// nil takes the second number off the stack.
@@ -76,8 +78,9 @@ struct SharedValueFormula {
             // Adding 0 takes the minus off -0, which would turn an angle at
             // rest around.
             case .atan2: return Foundation.atan2(a + 0, b + 0)
-            case .min: return Swift.min(a, b)
-            case .max: return Swift.max(a, b)
+            // Swift's own leave out one that isn't a number.
+            case .min: return a.isNaN || b.isNaN ? .nan : Swift.min(a, b)
+            case .max: return a.isNaN || b.isNaN ? .nan : Swift.max(a, b)
             case .lt: return a < b ? 1 : 0
             case .lte: return a <= b ? 1 : 0
             case .gt: return a > b ? 1 : 0
@@ -99,6 +102,14 @@ struct SharedValueFormula {
     /// False with a step it doesn't know, from PHP code newer than the shell.
     /// It then has no result, which leaves a prop at PHP's number for it.
     private let isKnown: Bool
+    private let latest = Latest()
+
+    /// What it came to last, and with which numbers. Many nodes can be bound
+    /// to one formula, and only the first to ask in a frame works it out.
+    private final class Latest {
+        var numbers: [Double?]?
+        var result: Double?
+    }
 
     /// nil for a string that isn't a reference.
     init?(_ ref: String) {
@@ -121,11 +132,16 @@ struct SharedValueFormula {
                 ids.append(id)
                 tokens.append(.value(id: id, initial: args.count > 1 ? args[1].first.flatMap(Self.number) : nil))
             case "interp":
-                guard args.count == 2 else { continue }
+                guard (2...3).contains(args.count) else { continue }
                 let input = args[0].compactMap(Self.number)
                 let output = args[1].compactMap(Self.number)
                 guard input.count >= 2, input.count == output.count else { continue }
-                tokens.append(.interpolate(input: input, output: output))
+                let extend = args.count > 2 ? args[2].first : nil
+                if ![nil, "below", "above", "both"].contains(extend) { isKnown = false }
+                tokens.append(.interpolate(
+                    input: input, output: output,
+                    below: extend == "below" || extend == "both", above: extend == "above" || extend == "both"
+                ))
             case "clamp":
                 guard let bounds = args.first?.compactMap(Self.number), bounds.count == 2 else { continue }
                 tokens.append(.clamp(min: bounds[0], max: bounds[1]))
@@ -177,6 +193,15 @@ struct SharedValueFormula {
         let current = ids.map(read)
         guard isKnown else { return nil }
 
+        if latest.numbers != current {
+            latest.result = result(of: current)
+            latest.numbers = current
+        }
+
+        return latest.result
+    }
+
+    private func result(of current: [Double?]) -> Double? {
         var next = 0
         var stack: [Double] = []
         var kept = [Double](repeating: 0, count: slots)
@@ -203,11 +228,11 @@ struct SharedValueFormula {
             switch token {
             case .value, .number, .kept:
                 break
-            case .interpolate(let input, let output):
-                let (from, to, t) = Self.place(top, in: input)
+            case .interpolate(let input, let output, let below, let above):
+                let (from, to, t) = Self.place(top, in: input, below: below, above: above)
                 top = output[from] + t * (output[to] - output[from])
             case .clamp(let low, let high):
-                top = max(low, min(high, top))
+                top = top.isNaN ? top : max(low, min(high, top))
             case .one(let step):
                 top = step(top)
             case .two(let step, let by):
@@ -241,14 +266,20 @@ struct SharedValueFormula {
     }
 
     /// The stops `v` lies between, and how far along. Any number of stops,
-    /// which PHP sends in rising order.
-    private static func place(_ v: Double, in input: [Double]) -> (Int, Int, Double) {
-        if v <= input[0] { return (0, 0, 0) }
+    /// which PHP sends in rising order. `below` the first and `above` the
+    /// last it can go on, along the line of the two stops there.
+    private static func place(_ v: Double, in input: [Double], below: Bool = false, above: Bool = false) -> (Int, Int, Double) {
+        if v <= input[0] {
+            return below && input[0] != input[1] ? (0, 1, (v - input[0]) / (input[1] - input[0])) : (0, 0, 0)
+        }
         for i in 1..<input.count where v <= input[i] {
             return (i - 1, i, (v - input[i - 1]) / (input[i] - input[i - 1]))
         }
 
-        return (input.count - 1, input.count - 1, 0)
+        let last = input.count - 1
+        guard above, input[last] != input[last - 1] else { return (last, last, 0) }
+
+        return (last - 1, last, (v - input[last - 1]) / (input[last] - input[last - 1]))
     }
 
     /// Weighted by opacity, so a fade from transparent has no black in it.

@@ -61,6 +61,10 @@ final class Easing
             return self::steps((int) $match[1]);
         }
 
+        if (preg_match('/^spring(?:\((0?\.\d+|0)\))?$/', $easing, $match) === 1) {
+            return self::sample(self::spring((float) ($match[1] ?? 0.3)));
+        }
+
         if (preg_match('/^ease-(in|out|in-out)-(\w+)$/', $easing, $match) === 1 && in_array($match[2], self::FUNCTIONS, true)) {
             $out = $match[2] === 'bounce' ? self::bounce(...) : self::elastic(...);
 
@@ -71,7 +75,7 @@ final class Easing
             });
         }
 
-        throw new InvalidArgumentException("Unknown easing [{$easing}]. Use ".implode(', ', self::names()).', steps(n), four cubic-bezier numbers, or a closure.');
+        throw new InvalidArgumentException("Unknown easing [{$easing}]. Use ".implode(', ', self::names()).', spring, spring(bounce), steps(n), four cubic-bezier numbers, or a closure.');
     }
 
     /** @return list<string> */
@@ -140,6 +144,25 @@ final class Easing
         }
 
         return $points;
+    }
+
+    /**
+     * A spring that has come to rest when the time is up. How much it bounces
+     * goes from 0 to just under 1, as for `Motion::spring()`.
+     */
+    private static function spring(float $bounce): Closure
+    {
+        $ratio = max(0.05, 1 - $bounce);
+
+        if ($ratio >= 1) {
+            // 9.2 is where a critically damped one is a thousandth away.
+            return fn (float $t) => $t >= 1 ? 1.0 : 1 - (1 + 9.2 * $t) * exp(-9.2 * $t);
+        }
+
+        $speed = -log(0.001) / $ratio;
+        $swing = $speed * sqrt(1 - $ratio ** 2);
+
+        return fn (float $t) => $t >= 1 ? 1.0 : 1 - exp(-$ratio * $speed * $t) * (cos($swing * $t) + $ratio * $speed / $swing * sin($swing * $t));
     }
 
     /** Lands, then hops three times, each lower than the last. */

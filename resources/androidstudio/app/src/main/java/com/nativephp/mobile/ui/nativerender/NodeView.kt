@@ -1,14 +1,18 @@
 package com.nativephp.mobile.ui.nativerender
 
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.InfiniteRepeatableSpec
+import androidx.compose.animation.core.InfiniteTransition
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -30,7 +34,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -39,8 +45,12 @@ import androidx.compose.ui.unit.dp
 private val BOUND_TRANSFORMS = listOf(
     "translate-x_sv", "translate-y_sv",
     "scale_sv", "scale-x_sv", "scale-y_sv",
-    "rotate_sv", "rotate-x_sv", "rotate-y_sv",
+    "rotate_sv", "rotate-x_sv", "rotate-y_sv", "skew-x_sv", "skew-y_sv",
 )
+
+/** What a node scales and turns around: its centre, unless `transform-origin` says otherwise. */
+private fun transformOriginOf(props: GenericProps): TransformOrigin =
+    TransformOrigin(props.getFloat("origin-x", 0.5f), props.getFloat("origin-y", 0.5f))
 
 /**
  * The transforms and opacity of a node that follows shared values. The layer
@@ -68,7 +78,19 @@ private class BoundTransform(props: GenericProps) {
     private val rotate = Followed(props, "rotate", 0f)
     private val rotateX = Followed(props, "rotate-x", 0f)
     private val rotateY = Followed(props, "rotate-y", 0f)
+    private val skewX = Followed(props, "skew-x", 0f)
+    private val skewY = Followed(props, "skew-y", 0f)
     private val opacity = Followed(props, "opacity", Float.NaN)
+    private val perspective = props.getFloat("perspective", USUAL_PERSPECTIVE)
+    val origin = transformOriginOf(props)
+
+    /** Null for a node that never leans. */
+    val skew: (() -> Offset)? =
+        if (props.has("skew-x") || props.has("skew-y") || skewX.isBound || skewY.isBound) {
+            { Offset(skewX.value(), skewY.value()) }
+        } else {
+            null
+        }
 
     fun applyTo(layer: GraphicsLayerScope, literalOpacity: Float) = with(layer) {
         // dp to pixels, as for the animated layer in NodeView.
@@ -80,6 +102,8 @@ private class BoundTransform(props: GenericProps) {
         rotationZ = rotate.value()
         rotationX = rotateX.value()
         rotationY = rotateY.value()
+        transformOrigin = origin
+        cameraDistance = cameraDistance(perspective, density)
         // An opacity that isn't bound is nodeStyle's.
         if (opacity.isBound) {
             val initial = opacity.literalOr(literalOpacity)
@@ -147,7 +171,12 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 }
             }
             mod
-        }).boundSize(node)
+        }).boundSize(node).nodeMeasure(
+            node.props,
+            overflows = LocalInBoundHeight.current && (node.layout?.heightMode ?: SizeMode.WRAP) == SizeMode.WRAP,
+        ).let { own ->
+            if (Side.bindsMargin(node.props)) Modifier.boundMargin(node).then(own) else own
+        }
         // Order matters: gestures must come BEFORE padding so the
         // clickable bounds cover the FULL sized surface (background +
         // padding region), not just the inner content rect. Compose
@@ -176,8 +205,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // unconditionally: it'd cut off children that legitimately
         // overflow the rounded shape.
         val hasPress = node.onPress != 0 || node.onLongPress != 0
-        val literalRadius = node.style?.borderRadius ?: 0f
-        val radius = (SharedValueStore.bound("border-radius", node.props, literalRadius) ?: literalRadius).coerceAtLeast(0f)
+        val radius = node.style?.borderRadius ?: 0f
 
         // ── Phase 1a/1b — animation + transform value resolution ─────
         val animateDuration = node.props.getFloat("animate-duration", 0f)
@@ -211,6 +239,9 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         val rotateVal = transform("rotate")
         val rotateXVal = transform("rotate-x")
         val rotateYVal = transform("rotate-y")
+        val skews = boundTransform == null &&
+            (node.props.has("skew-x") || node.props.has("skew-y") || node.props.has("skew-x_sv") || node.props.has("skew-y_sv"))
+        val skewTarget = if (skews) Offset(transform("skew-x"), transform("skew-y")) else Offset.Zero
 
         val hasTransforms = translateX != 0f || translateY != 0f
             || scaleXVal != 1f || scaleYVal != 1f
@@ -231,6 +262,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         var animRotateX = 0f
         var animRotateY = 0f
         var applyAnimAlpha = false
+        var animSkew = skewTarget
 
         val darkOpacity = if (isDarkMode) node.props.getFloat("dark_opacity", 0f) else 0f
         val literalOpacity = when {
@@ -285,6 +317,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 animRotate  = infinite.animateFloat(initialValue = 0f, targetValue = rotateVal,     animationSpec = loopSpec, label = "loop_rotate").value
                 animRotateX = infinite.animateFloat(initialValue = 0f, targetValue = rotateXVal,    animationSpec = loopSpec, label = "loop_rotate_x").value
                 animRotateY = infinite.animateFloat(initialValue = 0f, targetValue = rotateYVal,    animationSpec = loopSpec, label = "loop_rotate_y").value
+                if (skews) animSkew = loopedSkew(infinite, skewTarget, loopSpec)
                 applyAnimAlpha = true
             } else {
                 val spec: androidx.compose.animation.core.AnimationSpec<Float> = oneShotSpec()
@@ -296,6 +329,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 animRotate  = animateFloatAsState(targetValue = rotateVal,     animationSpec = spec, label = "node_rotate").value
                 animRotateX = animateFloatAsState(targetValue = rotateXVal,    animationSpec = spec, label = "node_rotate_x").value
                 animRotateY = animateFloatAsState(targetValue = rotateYVal,    animationSpec = spec, label = "node_rotate_y").value
+                if (skews) animSkew = animatedSkew(skewTarget, oneShotSpec())
                 applyAnimAlpha = animateDuration > 0f || opacityBound
             }
         }
@@ -348,6 +382,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
 
         if (boundTransform != null) {
             modifier = modifier.graphicsLayer { boundTransform.applyTo(this, literalOpacity) }
+            boundTransform.skew?.let { modifier = modifier.nodeSkew(boundTransform.origin, it) }
         } else if (needsAnimLayer) {
             modifier = modifier.graphicsLayer {
                 if (applyAnimAlpha) alpha = animAlpha
@@ -360,20 +395,21 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
                 scaleX = animScaleX
                 scaleY = animScaleY
                 rotationZ = animRotate
-                // Compose's default camera distance, which iOS's
-                // `DepthRotation` copies.
                 rotationX = animRotateX
                 rotationY = animRotateY
+                transformOrigin = transformOriginOf(node.props)
+                cameraDistance = cameraDistance(node.props.getFloat("perspective", USUAL_PERSPECTIVE), density)
             }
         }
+        if (skews) modifier = modifier.nodeSkew(transformOriginOf(node.props)) { animSkew }
 
         modifier = modifier.nodeStyle(node.style, node.props, isDarkMode)
 
         // Per-corner radii also count as "has a radius" here — otherwise a
         // tappable bubble squared off with `rounded-br-none` would fall to the
         // un-clipped branch and its ripple would bleed past the rounded corners.
-        if (hasPress && (radius > 0f || node.props.has("radius_tl"))) {
-            modifier = modifier.clip(nodeShape(radius, node.props))
+        if (hasPress && (radius > 0f || bindsCorners(node.props) || node.props.has("radius_tl"))) {
+            modifier = modifier.nodeClip(radius, node.props)
         }
         // Its content is cut off at a bound size, so a box that closes takes
         // what is in it along, as on iOS.
@@ -383,7 +419,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         // `overflow-hidden`: what hangs over the node's edges isn't drawn, nor
         // tapped. Inside nodeStyle, so its shadow still shows.
         if (node.layout?.overflow == Overflow.HIDDEN) {
-            modifier = modifier.clip(nodeShape(radius, node.props))
+            modifier = modifier.nodeClip(radius, node.props)
         }
         modifier = modifier.nodeGestures(node, interactionSource.takeIf { hasPressFeedback })
 
@@ -406,7 +442,10 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
 
         modifier = modifier
             .nodeAccessibility(node)
-            .nodeLayout(node.layout, safeAreaTop, safeAreaBottom, availableWidth, availableHeight, safeAreaLeft, safeAreaRight)
+            .nodeLayout(
+                node.layout, safeAreaTop, safeAreaBottom, availableWidth, availableHeight, safeAreaLeft, safeAreaRight,
+                boundProps = node.props.takeIf { Side.bindsPadding(it) },
+            )
 
         // Last, so children on their way out are drawn on the node's own
         // background.
@@ -431,11 +470,12 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         }
 
         val hostedContent: @Composable () -> Unit = {
-            if (exitHost != null) {
-                CompositionLocalProvider(LocalExitHost provides exitHost) { renderContent() }
-            } else {
-                renderContent()
-            }
+            // Whether or not there is a host: one that comes later would
+            // otherwise move the content, and drop the state it has.
+            CompositionLocalProvider(
+                LocalExitHost provides exitHost,
+                LocalInBoundHeight provides (LocalInBoundHeight.current || node.props.has("height_sv")),
+            ) { renderContent() }
         }
 
         // Opt-in text selection (`select-text` / `select-none`). SelectionContainer
@@ -449,6 +489,17 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         }
     }
 }
+
+// Of their own, as only a node that leans has them.
+@Composable
+private fun loopedSkew(loop: InfiniteTransition, target: Offset, spec: InfiniteRepeatableSpec<Float>): Offset = Offset(
+    loop.animateFloat(initialValue = 0f, targetValue = target.x, animationSpec = spec, label = "loop_skew_x").value,
+    loop.animateFloat(initialValue = 0f, targetValue = target.y, animationSpec = spec, label = "loop_skew_y").value,
+)
+
+@Composable
+private fun animatedSkew(target: Offset, spec: AnimationSpec<Offset>): Offset =
+    animateOffsetAsState(targetValue = target, animationSpec = spec, label = "node_skew").value
 
 /**
  * Default container renderer — renders children using Compose Column/Row.
@@ -469,7 +520,7 @@ fun DefaultContainerNode(node: NativeUINode, modifier: Modifier = Modifier) {
                 direction = direction,
                 justify = node.layout?.justifyContent ?: JustifyContent.START,
                 align = node.layout?.alignItems ?: AlignItems.STRETCH,
-                gap = node.layout?.gap ?: 0f,
+                gap = node.gap,
                 wrap = node.layout?.flexWrap ?: 0,
                 childNodes = node.children,
                 modifier = modifier
@@ -481,7 +532,10 @@ fun DefaultContainerNode(node: NativeUINode, modifier: Modifier = Modifier) {
         // `animate-layout`: children slide to their new places and new ones
         // fade in (see `layoutMotion` in ComposeFlexLayout.kt).
         if (node.props.getBool("animate_layout")) {
-            CompositionLocalProvider(LocalAnimateLayoutChildren provides true) { container() }
+            CompositionLocalProvider(
+                LocalAnimateLayoutChildren provides true,
+                LocalLayoutTiming provides node.props,
+            ) { container() }
         } else {
             container()
         }

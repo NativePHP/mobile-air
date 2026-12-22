@@ -44,6 +44,9 @@ func registerBridgeFunctions() {
     // thread. Android twin: bridge/functions/SharedValueFunctions.kt.
     registry.register("SharedValue.Animate", function: SharedValueFunctions.Animate())
     registry.register("SharedValue.Stop", function: SharedValueFunctions.Stop())
+    registry.register("SharedValue.Watch", function: SharedValueFunctions.Watch())
+    registry.register("SharedValue.Heard", function: SharedValueFunctions.Heard())
+    registry.register("SharedValue.Unwatch", function: SharedValueFunctions.Unwatch())
 
     // Dialog.* — core built-in (migrated from the nativephp/mobile-dialog
     // plugin). Android twin: bridge/functions/DialogFunctions.kt.

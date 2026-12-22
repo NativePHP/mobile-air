@@ -40,8 +40,8 @@ import kotlin.math.truncate
  */
 internal class SharedValueFormula private constructor(
     /** Every value it reads. */
-    val ids: List<Int>,
-    private val tokens: List<Token>,
+    val ids: IntArray,
+    private val tokens: Array<Token>,
     /** The last step of a colour, which has no number to go on with. */
     private val colors: Colors?,
     private val slots: Int,
@@ -52,15 +52,23 @@ internal class SharedValueFormula private constructor(
     private val isKnown: Boolean,
 ) {
     private sealed interface Token {
-        class Value(val initial: Double?) : Token
-        class Interpolate(val input: List<Double>, val output: List<Double>) : Token
+        /** A NaN for one without a number. */
+        class Value(val initial: Double) : Token
+
+        /** Goes on past the first or the last stop along the same line when told to. */
+        class Interpolate(
+            val input: DoubleArray,
+            val output: DoubleArray,
+            val goesBelow: Boolean,
+            val goesAbove: Boolean,
+        ) : Token
         class Clamp(val low: Double, val high: Double) : Token
 
         class Number(val number: Double) : Token
-        class One(val step: (Double) -> Double) : Token
+        class One(val step: OnOne) : Token
 
-        /** A null [by] takes the second number off the stack. */
-        class Two(val step: (Double, Double) -> Double, val by: Double?) : Token
+        /** A NaN for [by] takes the second number off the stack. */
+        class Two(val step: OnTwo, val by: Double) : Token
 
         /** Puts a number under the top one. */
         class Under(val number: Double) : Token
@@ -73,116 +81,174 @@ internal class SharedValueFormula private constructor(
         class Kept(val slot: Int) : Token
     }
 
-    private class Colors(val input: List<Double>, val argb: List<Long>)
+    // Not Kotlin's own function types, which box every number.
+    private fun interface OnOne {
+        operator fun invoke(a: Double): Double
+    }
 
-    /** Null while a value has no number at all: neither [read] nor the reference knows one. */
-    fun value(read: (Int) -> Double?): Double? {
+    private fun interface OnTwo {
+        operator fun invoke(a: Double, b: Double): Double
+    }
+
+    /** What the values are now, by id. NaN for one that has no number yet. */
+    fun interface Numbers {
+        fun of(id: Int): Double
+    }
+
+    private class Colors(val input: DoubleArray, val argb: LongArray)
+
+    /**
+     * What it came to last, and with which numbers. Many nodes can be bound
+     * to one formula, and only the first to ask in a frame works it out.
+     */
+    private val latest = DoubleArray(ids.size)
+    private var result = 0.0
+    private var isWorkedOut = false
+
+    // Made once, as it runs on every frame. Main thread only.
+    private val stack = DoubleArray(tokens.size + 1)
+    private val kept = DoubleArray(slots)
+
+    /** NaN while a value has no number at all: neither [numbers] nor the reference knows one. */
+    fun value(numbers: Numbers): Double {
         // Read them all first, so whoever reads observes every one of them
         // even when the first has no number yet.
-        val current = ids.map(read)
-        if (!isKnown) return null
+        var isSame = isWorkedOut
+        for (i in ids.indices) {
+            val number = numbers.of(ids[i])
+            // As bits, by which a NaN is the same as another.
+            if (number.toRawBits() != latest[i].toRawBits()) {
+                latest[i] = number
+                isSame = false
+            }
+        }
+        if (!isKnown) return Double.NaN
 
+        if (!isSame) {
+            result = workOut().let { if (it.isFinite()) it else Double.NaN }
+            isWorkedOut = true
+        }
+
+        return result
+    }
+
+    private fun workOut(): Double {
         var next = 0
-        val stack = ArrayDeque<Double>()
-        val kept = DoubleArray(slots)
+        var size = 0
+        kept.fill(0.0)
 
         for (token in tokens) {
-            val top = when (token) {
+            when (token) {
                 is Token.Value -> {
-                    stack.addLast(current[next++] ?: token.initial ?: return null)
+                    val number = latest[next++]
+                    stack[size++] = if (number.isNaN()) token.initial else number
+                    if (stack[size - 1].isNaN()) return Double.NaN
                     continue
                 }
                 is Token.Number -> {
-                    stack.addLast(token.number)
+                    stack[size++] = token.number
                     continue
                 }
                 is Token.Kept -> {
-                    stack.addLast(kept[token.slot])
+                    stack[size++] = kept[token.slot]
                     continue
                 }
-                else -> stack.removeLastOrNull() ?: return null
+                else -> if (size == 0) return Double.NaN
             }
 
-            stack.addLast(
-                when (token) {
-                    is Token.Value, is Token.Number, is Token.Kept -> top
-                    is Token.Interpolate -> {
-                        val (from, to, t) = place(top, token.input)
-                        token.output[from] + t * (token.output[to] - token.output[from])
+            val top = stack[size - 1]
+
+            when (token) {
+                is Token.Value, is Token.Number, is Token.Kept -> Unit
+                is Token.Interpolate -> stack[size - 1] = token.at(top)
+                is Token.Clamp -> stack[size - 1] = max(token.low, min(token.high, top))
+                is Token.One -> stack[size - 1] = token.step(top)
+                is Token.Two ->
+                    if (!token.by.isNaN()) {
+                        stack[size - 1] = token.step(top, token.by)
+                    } else {
+                        if (size < 2) return Double.NaN
+                        size--
+                        stack[size - 1] = token.step(stack[size - 1], top)
                     }
-                    is Token.Clamp -> max(token.low, min(token.high, top))
-                    is Token.One -> token.step(top)
-                    is Token.Two ->
-                        if (token.by != null) token.step(top, token.by)
-                        else token.step(stack.removeLastOrNull() ?: return null, top)
-                    is Token.Choose -> {
-                        val then = stack.removeLastOrNull() ?: return null
-                        val condition = stack.removeLastOrNull() ?: return null
-                        if (condition != 0.0) then else top
-                    }
-                    is Token.Under -> top.also { stack.addLast(token.number) }
-                    is Token.Keep -> top.also { kept[token.slot] = it }
-                },
-            )
+                is Token.Choose -> {
+                    if (size < 3) return Double.NaN
+                    size -= 2
+                    stack[size - 1] = if (stack[size - 1] != 0.0) stack[size] else top
+                }
+                is Token.Under -> {
+                    stack[size - 1] = token.number
+                    stack[size++] = top
+                }
+                is Token.Keep -> kept[token.slot] = top
+            }
         }
 
-        return stack.lastOrNull()?.takeIf { it.isFinite() }
+        return if (size == 0) Double.NaN else stack[size - 1]
     }
 
     /** ARGB, for a reference that ends in a colour. */
-    fun color(read: (Int) -> Double?): Int? {
+    fun color(numbers: Numbers): Int? {
         val stops = colors ?: return null
-        val (from, to, t) = place(value(read) ?: return null, stops.input)
-        return mix(stops.argb[from], stops.argb[to], t)
+        val value = value(numbers)
+        if (value.isNaN()) return null
+
+        val next = nextStop(value, stops.input)
+        if (next == 0) return stops.argb[0].toInt()
+        if (next == stops.input.size) return stops.argb.last().toInt()
+        val t = (value - stops.input[next - 1]) / (stops.input[next] - stops.input[next - 1])
+        return mix(stops.argb[next - 1], stops.argb[next], t)
     }
 
     companion object {
         /** PHP refuses functions with more steps than this. */
         private const val MAX_SLOTS = 1000
 
+        private val EXTENDS = setOf(null, "below", "above", "both")
+
         private fun truth(value: Boolean): Double = if (value) 1.0 else 0.0
 
         /** Steps on one number. */
-        private val ONE: Map<String, (Double) -> Double> = mapOf(
-            "not" to { a -> truth(a == 0.0) },
-            "abs" to { a -> abs(a) },
-            "sqrt" to { a -> sqrt(a) },
-            "exp" to { a -> exp(a) },
-            "log" to { a -> ln(a) },
-            "sin" to { a -> sin(a) },
-            "cos" to { a -> cos(a) },
-            "tan" to { a -> tan(a) },
-            "asin" to { a -> asin(a) },
-            "acos" to { a -> acos(a) },
-            "atan" to { a -> atan(a) },
-            "floor" to { a -> floor(a) },
-            "ceil" to { a -> ceil(a) },
+        private val ONE: Map<String, OnOne> = mapOf(
+            "not" to OnOne { a -> truth(a == 0.0) },
+            "abs" to OnOne { a -> abs(a) },
+            "sqrt" to OnOne { a -> sqrt(a) },
+            "exp" to OnOne { a -> exp(a) },
+            "log" to OnOne { a -> ln(a) },
+            "sin" to OnOne { a -> sin(a) },
+            "cos" to OnOne { a -> cos(a) },
+            "tan" to OnOne { a -> tan(a) },
+            "asin" to OnOne { a -> asin(a) },
+            "acos" to OnOne { a -> acos(a) },
+            "atan" to OnOne { a -> atan(a) },
+            "floor" to OnOne { a -> floor(a) },
+            "ceil" to OnOne { a -> ceil(a) },
             // Kotlin's own takes a half to the even number.
-            "round" to { a -> if (a < 0) -floor(-a + 0.5) else floor(a + 0.5) },
-            "trunc" to { a -> if (a.isFinite()) truncate(a) else 0.0 },
-            "finite" to { a -> if (a.isFinite()) a else 0.0 },
+            "round" to OnOne { a -> if (a < 0) -floor(-a + 0.5) else floor(a + 0.5) },
+            "trunc" to OnOne { a -> if (a.isFinite()) truncate(a) else 0.0 },
+            "finite" to OnOne { a -> if (a.isFinite()) a else 0.0 },
         )
 
         /** Steps on two. */
-        private val TWO: Map<String, (Double, Double) -> Double> = mapOf(
-            "add" to { a, b -> a + b },
-            "sub" to { a, b -> a - b },
-            "mul" to { a, b -> a * b },
-            "div" to { a, b -> if (b == 0.0) 0.0 else a / b },
-            "mod" to { a, b -> if (b == 0.0) 0.0 else a % b },
-            "pow" to { a, b -> a.pow(b) },
+        private val TWO: Map<String, OnTwo> = mapOf(
+            "add" to OnTwo { a, b -> a + b },
+            "sub" to OnTwo { a, b -> a - b },
+            "mul" to OnTwo { a, b -> a * b },
+            "div" to OnTwo { a, b -> if (b == 0.0) 0.0 else a / b },
+            "mod" to OnTwo { a, b -> if (b == 0.0) 0.0 else a % b },
+            "pow" to OnTwo { a, b -> a.pow(b) },
             // Adding 0 takes the minus off -0, which would turn an angle at rest around.
-            "atan2" to { a, b -> atan2(a + 0.0, b + 0.0) },
-            "min" to { a, b -> min(a, b) },
-            "max" to { a, b -> max(a, b) },
-            "lt" to { a, b -> truth(a < b) },
-            "lte" to { a, b -> truth(a <= b) },
-            "gt" to { a, b -> truth(a > b) },
-            "gte" to { a, b -> truth(a >= b) },
-            "eq" to { a, b -> truth(a == b) },
-            "ne" to { a, b -> truth(a != b) },
-            "and" to { a, b -> truth(a != 0.0 && b != 0.0) },
-            "or" to { a, b -> truth(a != 0.0 || b != 0.0) },
+            "atan2" to OnTwo { a, b -> atan2(a + 0.0, b + 0.0) },
+            "min" to OnTwo { a, b -> min(a, b) },
+            "max" to OnTwo { a, b -> max(a, b) },
+            "lt" to OnTwo { a, b -> truth(a < b) },
+            "lte" to OnTwo { a, b -> truth(a <= b) },
+            "gt" to OnTwo { a, b -> truth(a > b) },
+            "gte" to OnTwo { a, b -> truth(a >= b) },
+            "eq" to OnTwo { a, b -> truth(a == b) },
+            "ne" to OnTwo { a, b -> truth(a != b) },
+            "and" to OnTwo { a, b -> truth(a != 0.0 && b != 0.0) },
+            "or" to OnTwo { a, b -> truth(a != 0.0 || b != 0.0) },
         )
 
         /** Null for a string that isn't a reference. */
@@ -202,13 +268,21 @@ internal class SharedValueFormula private constructor(
                 when (val op = fields[0]) {
                     "__sv" -> {
                         ids += args.firstOrNull()?.first()?.toIntOrNull() ?: return null
-                        tokens += Token.Value(args.getOrNull(1)?.let { number(it.first()) })
+                        tokens += Token.Value(args.getOrNull(1)?.let { number(it.first()) } ?: Double.NaN)
                     }
                     "interp" -> {
-                        if (args.size != 2) continue
+                        if (args.size !in 2..3) continue
                         val input = args[0].mapNotNull(::number)
                         val output = args[1].mapNotNull(::number)
-                        if (input.size >= 2 && input.size == output.size) tokens += Token.Interpolate(input, output)
+                        if (input.size < 2 || input.size != output.size) continue
+                        val extend = args.getOrNull(2)?.first()
+                        if (extend !in EXTENDS) isKnown = false
+                        tokens += Token.Interpolate(
+                            input.toDoubleArray(),
+                            output.toDoubleArray(),
+                            goesBelow = extend == "below" || extend == "both",
+                            goesAbove = extend == "above" || extend == "both",
+                        )
                     }
                     "clamp" -> {
                         val bounds = args.firstOrNull()?.mapNotNull(::number) ?: continue
@@ -218,7 +292,9 @@ internal class SharedValueFormula private constructor(
                         if (args.size != 2) continue
                         val input = args[0].mapNotNull(::number)
                         val argb = args[1].mapNotNull { it.toLongOrNull(16) }
-                        if (input.size >= 2 && input.size == argb.size) colors = Colors(input, argb)
+                        if (input.size >= 2 && input.size == argb.size) {
+                            colors = Colors(input.toDoubleArray(), argb.toLongArray())
+                        }
                     }
                     "if" -> tokens += Token.Choose
                     "let", "get" -> {
@@ -235,7 +311,7 @@ internal class SharedValueFormula private constructor(
                         when {
                             op == "number" && number != null -> tokens += Token.Number(number)
                             op == "under" && number != null -> tokens += Token.Under(number)
-                            two != null -> tokens += Token.Two(two, number)
+                            two != null -> tokens += Token.Two(two, number ?: Double.NaN)
                             one != null -> tokens += Token.One(one)
                             else -> isKnown = false
                         }
@@ -243,19 +319,30 @@ internal class SharedValueFormula private constructor(
                 }
             }
 
-            return SharedValueFormula(ids, tokens, colors, slots, isKnown)
+            return SharedValueFormula(ids.toIntArray(), tokens.toTypedArray(), colors, slots, isKnown)
         }
 
         /**
-         * The stops [v] lies between, and how far along. Any number of
-         * stops, which PHP sends in rising order.
+         * The first stop at or past [v]: 0 up to the first one, and one
+         * after the last for a [v] past them all. PHP sends them in rising
+         * order.
          */
-        private fun place(v: Double, input: List<Double>): Triple<Int, Int, Double> {
-            if (v <= input[0]) return Triple(0, 0, 0.0)
-            for (i in 1 until input.size) {
-                if (v <= input[i]) return Triple(i - 1, i, (v - input[i - 1]) / (input[i] - input[i - 1]))
+        private fun nextStop(v: Double, input: DoubleArray): Int {
+            for (i in input.indices) if (v <= input[i]) return i
+            return input.size
+        }
+
+        private fun Token.Interpolate.at(v: Double): Double {
+            var next = nextStop(v, input)
+            if (next == 0) {
+                if (!goesBelow || input[0] == input[1]) return output[0]
+                next = 1
+            } else if (next == input.size) {
+                if (!goesAbove || input[next - 1] == input[next - 2]) return output[next - 1]
+                next--
             }
-            return Triple(input.lastIndex, input.lastIndex, 0.0)
+            val t = (v - input[next - 1]) / (input[next] - input[next - 1])
+            return output[next - 1] + t * (output[next] - output[next - 1])
         }
 
         /** Weighted by opacity, so a fade from transparent has no black in it. */

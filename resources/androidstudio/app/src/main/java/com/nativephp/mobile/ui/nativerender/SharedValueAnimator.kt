@@ -33,6 +33,9 @@ internal object SharedValueAnimator {
     private val speeds = mutableMapOf<Int, SharedValueSpeed>()
     private var lastFrame: Long? = null
     private var scheduled = false
+
+    /** The app isn't showing. The screen's refreshes keep coming then, and would keep the phone busy. */
+    private var paused = false
     private val frame = Choreographer.FrameCallback { nanos -> onFrame(nanos) }
 
     /**
@@ -49,7 +52,7 @@ internal object SharedValueAnimator {
         speeds.remove(id)
 
         // Off when animations are removed in the accessibility settings.
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!motion.essential && !ValueAnimator.areAnimatorsEnabled()) {
             runs.remove(id)
             SharedValueStore.write(id, motion.restingPoint(start, velocity).toFloat())
             finish(id)
@@ -111,8 +114,21 @@ internal object SharedValueAnimator {
         if (runs.isEmpty()) lastFrame = null else schedule()
     }
 
+    /** The motions wait where they are while the app isn't showing. */
+    fun pause() {
+        paused = true
+        scheduled = false
+        lastFrame = null
+        Choreographer.getInstance().removeFrameCallback(frame)
+    }
+
+    fun resume() {
+        paused = false
+        if (runs.isNotEmpty()) schedule()
+    }
+
     private fun schedule() {
-        if (scheduled) return
+        if (scheduled || paused) return
         scheduled = true
         Choreographer.getInstance().postFrameCallback(frame)
     }

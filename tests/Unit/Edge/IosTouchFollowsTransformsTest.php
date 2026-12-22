@@ -19,10 +19,16 @@ it('puts taps inside the transforms and outside the opacity', function () {
     expect($touch)->not->toBeFalse()
         ->and(strpos($source, '.opacity(applyOpacity'))->toBeLessThan($touch);
 
-    foreach (['.scaleEffect(', '.rotationEffect(', '.modifier(DepthRotation(', '.offset('] as $transform) {
+    foreach (['.modifier(NodeTurnEffect(', '.offset('] as $transform) {
         expect(strpos($source, $transform, $touch))->not->toBeFalse("{$transform} has to come after the taps")
             ->and(strpos($source, $transform))->toBeGreaterThan($touch);
     }
+});
+
+it('has no conditional layers in what a moving node rebuilds every frame', function () {
+    // SwiftUI rebuilds its list of views for one each time, which halved the
+    // frame rate of a screen with 300 moving nodes.
+    expect(iosRendererSource('NodeAnimationModifier.swift'))->not->toContain('.nodeModifier(if:');
 });
 
 it('gives every node its taps once', function () {

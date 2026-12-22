@@ -33,4 +33,17 @@ class ScrolledLinesTest {
 
         assertEquals(100f + 8 * 75f, lines.before(9, spacing = 0))
     }
+
+    @Test
+    fun keepsCountGoingBackAndForth() {
+        val lines = ScrolledLines()
+        for (line in 0..5) lines.measured(line, 10 * (line + 1))
+        assertEquals(150f, lines.before(5, spacing = 0))
+
+        // One above that changes size, while further down.
+        lines.measured(1, 50)
+        assertEquals(180f, lines.before(5, spacing = 0))
+        assertEquals(60f, lines.before(2, spacing = 0))
+        assertEquals(90f, lines.before(3, spacing = 0))
+    }
 }

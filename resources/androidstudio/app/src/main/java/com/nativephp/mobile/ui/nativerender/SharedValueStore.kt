@@ -45,12 +45,24 @@ object SharedValueStore {
     /** [set] for the animator itself. */
     internal fun write(id: Int, value: Float) {
         entry(id).value = value
+        SharedValueWatcher.written(id)
+    }
+
+    /** The value as a state, as plugins made for older versions read and write it. */
+    @Deprecated("Read it with valueOf(id), and write it with set(id, value).", ReplaceWith("valueOf(id)"))
+    fun get(id: Int): MutableState<Float> = object : MutableState<Float> {
+        override var value: Float
+            get() = valueOf(id)
+            set(value) = SharedValueStore.set(id, value)
+
+        override fun component1(): Float = value
+        override fun component2(): (Float) -> Unit = { value = it }
     }
 
     /** Seed an initial value if it has no number yet. */
     fun seed(id: Int, value: Float) {
         val entry = entry(id)
-        if (entry.value == null) entry.value = value
+        if (entry.value == null) write(id, value)
     }
 
     fun valueOf(id: Int): Float = current(id) ?: 0f
@@ -75,7 +87,8 @@ object SharedValueStore {
      */
     fun evaluate(ref: String, initial: Float = 0f): Float? {
         val formula = formula(ref) ?: return null
-        return formula.value(::number)?.toFloat() ?: initial
+        val value = formula.value(numbers)
+        return if (value.isNaN()) initial else value.toFloat()
     }
 
     /**
@@ -91,12 +104,16 @@ object SharedValueStore {
     fun boundColor(prop: String, props: GenericProps, initial: Int): Int? {
         val ref = props.getString("${prop}_sv", "")
         val formula = (if (ref.isEmpty()) null else formula(ref)) ?: return null
-        return formula.color(::number) ?: initial
+        return formula.color(numbers) ?: initial
     }
 
-    private fun number(id: Int): Double? {
+    /** The number behind a reference, or null while its value has none. */
+    fun number(ref: String): Double? =
+        (if (ref.isEmpty()) null else formula(ref))?.value(numbers)?.takeIf { it.isFinite() }
+
+    internal val numbers = SharedValueFormula.Numbers { id ->
         if (id < 0) SharedValueSources.isRead(id)
-        return current(id)?.toDouble()
+        current(id)?.toDouble() ?: Double.NaN
     }
 
     private val formulas = SharedValueFormulaCache()
