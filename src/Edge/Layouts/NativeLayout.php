@@ -23,9 +23,8 @@ abstract class NativeLayout
      * Chrome font for this layout — a resources/fonts/ file token (e.g.
      * `Lobster-Regular`). Applies to the layout's nav bar and tab bar unless
      * a bar sets its own ->font(). Null defers to the theme's app-wide
-     * `font-family` default. iOS note: system-drawn LARGE titles keep the
-     * app-default font (UIKit limitation); inline titles, subtitles, tab
-     * labels, and Android honor this fully.
+     * `font-family` default. iOS note: tab labels on iOS 26+ and the subtitle
+     * of a large or automatic title are drawn by the system and keep its font.
      */
     protected ?string $font = null;
 

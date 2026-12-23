@@ -1,6 +1,8 @@
 <?php
 
 use Native\Mobile\Edge\CallbackRegistry;
+use Native\Mobile\Edge\Elements\NativeRootStack;
+use Native\Mobile\Edge\Elements\NativeRootTabs;
 use Native\Mobile\Edge\Layouts\Builders\NavBar;
 use Native\Mobile\Edge\Layouts\Builders\NavBarOptions;
 use Native\Mobile\Edge\Layouts\Builders\TabBar;
@@ -69,4 +71,22 @@ it('supports defaultFont on the tab bar with explicit font winning', function ()
 
 it('exposes a font on TabBarOptions', function () {
     expect(TabBarOptions::make()->font('Inter-Bold')->font)->toBe('Inter-Bold');
+});
+
+it('gives the iOS titles the nav bar font on stack and tab roots', function () {
+    $stack = NativeRootStack::make();
+    $stack->applyAttributes(['fontName' => 'Inter-Bold']);
+    $tabs = NativeRootTabs::make();
+    $tabs->applyAttributes(['fontName' => 'Lobster-Regular', 'navFontName' => 'Inter-Bold']);
+
+    expect($stack->toArray(new CallbackRegistry)['props']['font_name'])->toBe('Inter-Bold')
+        ->and($tabs->toArray(new CallbackRegistry)['props'])
+        ->toMatchArray(['font_name' => 'Lobster-Regular', 'nav_font_name' => 'Inter-Bold']);
+
+    $render = dirname(__DIR__, 3).'/resources/xcode/NativePHP/NativeRender/';
+    expect(file_get_contents($render.'NativeRootStackRenderer.swift'))
+        ->toContain('.modifier(NavigationBarTitleFontModifier(fontName: chromeFontName))')
+        ->and(file_get_contents($render.'NativeRootTabsRenderer.swift'))
+        ->toContain('root.props.getString("nav_font_name", default: "")')
+        ->toContain('.modifier(NavigationBarTitleFontModifier(fontName: fontName))');
 });

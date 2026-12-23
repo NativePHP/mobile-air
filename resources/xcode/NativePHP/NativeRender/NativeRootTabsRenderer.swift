@@ -147,6 +147,7 @@ struct NativeRootTabsRenderer: View {
         let navTitleText = node.props.getString("nav_title", default: "")
         let navBgArgb = node.props.getColor("nav_background_color", default: 0)
         let navTextArgb = node.props.getColor("nav_text_color", default: 0)
+        let navFont = node.props.getString("nav_font_name", default: "")
         // A custom title view (logo / titleView) is reason enough to show the
         // bar even with no string title / back button — otherwise a layout that
         // sets only `titleView()` gets no nav bar and the logo never renders.
@@ -343,6 +344,7 @@ struct NativeRootTabsRenderer: View {
                         fallbackShowBack: navBack,
                         fallbackTextArgb: navTextArgb,
                         fallbackBgArgb: navBgArgb,
+                        fallbackFont: navFont,
                         edgeBlur: edgeBlur,
                         isSelected: tabId == selection,
                         onPushVisibilityChange: { hidden in
@@ -583,6 +585,7 @@ private struct PerTabContent: View {
     let fallbackShowBack: Bool
     let fallbackTextArgb: Int
     let fallbackBgArgb: Int
+    let fallbackFont: String
     let edgeBlur: String
     let isSelected: Bool
     let onPushVisibilityChange: (Bool) -> Void
@@ -635,9 +638,11 @@ private struct PerTabContent: View {
             // the window background itself rather than flashing the
             // TabView's container on the first tap of a fresh tab.
             let titleDisplayMode = tabsTitleDisplayMode(fallbackDisplayMode, hasTitleView: false)
+            let fontName = NativeChromeFontResolver.postScriptName(for: fallbackFont)
             Color.clear
                 .navigationTitle(fallbackTitle)
                 .navigationBarTitleDisplayMode(titleDisplayMode)
+                .modifier(NavigationBarTitleFontModifier(fontName: fontName))
                 .modifier(TabsToolbarModifier(
                     showBack: fallbackShowBack && isRoot,
                     title: fallbackTitle,
@@ -646,6 +651,7 @@ private struct PerTabContent: View {
                     actions: [],
                     textArgb: fallbackTextArgb,
                     bgArgb: fallbackBgArgb,
+                    fontName: fontName,
                     inline: titleDisplayMode == .inline
                 ))
                 .modifier(WindowBackgroundModifier())
@@ -681,6 +687,11 @@ private struct PerTabContent: View {
         let manualBack = layoutShowBack && isRoot
         let textArgb = root.props.getColor("nav_text_color", default: fallbackTextArgb)
         let bgArgb = root.props.getColor("nav_background_color", default: fallbackBgArgb)
+        // The nav bar's own font, resolved through the plugin seam. Read from
+        // this level alone: a level without one uses the app's default.
+        let fontName = NativeChromeFontResolver.postScriptName(
+            for: root.props.getString("nav_font_name", default: "")
+        )
         let actions = root.children.filter { $0.type == "top_bar_action" }
         // Custom principal-slot content (logo / titleView) — replaces the
         // string title when present.
@@ -733,6 +744,7 @@ private struct PerTabContent: View {
             // blanking it renders those entries as empty glass pills.
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(titleDisplayMode)
+            .modifier(NavigationBarTitleFontModifier(fontName: fontName))
             // Large and automatic bars take the subtitle from the system
             // (iOS 26+); inline bars stack it under the title in the
             // `.principal` slot, as the stack renderer does.
@@ -748,6 +760,7 @@ private struct PerTabContent: View {
                 actions: actions,
                 textArgb: textArgb,
                 bgArgb: bgArgb,
+                fontName: fontName,
                 inline: titleDisplayMode == .inline
             ))
             .modifier(HideNavBarModifier(hidden: hideNavBar))
@@ -835,6 +848,7 @@ private struct TabsToolbarModifier: ViewModifier {
     let actions: [NativeUINode]
     let textArgb: Int
     let bgArgb: Int
+    let fontName: String?
     let inline: Bool
 
     func body(content: Content) -> some View {
@@ -878,18 +892,21 @@ private struct TabsToolbarModifier: ViewModifier {
                             }
                         }
                     }
-                } else if inline && !subtitle.isEmpty {
+                } else if inline && (!subtitle.isEmpty || fontName != nil) {
                     // The system inline title has no subtitle line, so draw
                     // both in the principal slot, matching the stack
-                    // renderer's inline title.
+                    // renderer's inline title. A bar with its own font uses
+                    // the slot too, as it does there.
                     ToolbarItem(placement: .principal) {
                         VStack(spacing: 0) {
                             Text(title)
-                                .font(.headline)
+                                .font(fontName.map { .custom($0, size: 17).weight(.semibold) } ?? .headline)
                                 .foregroundColor(textColor)
-                            Text(subtitle)
-                                .font(.caption)
-                                .foregroundColor(textColor.opacity(0.7))
+                            if !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(fontName.map { .custom($0, size: 12) } ?? .caption)
+                                    .foregroundColor(textColor.opacity(0.7))
+                            }
                         }
                     }
                 }
