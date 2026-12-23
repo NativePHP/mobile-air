@@ -71,6 +71,7 @@ This list is generated from the docs. For the current one, call `get_navigation`
 - List: `edge-components/list`
 - Menus: `edge-components/menus`
 - Modal: `edge-components/modal`
+- Path: `edge-components/path`
 - Pressable: `edge-components/pressable`
 - Popover: `edge-components/popover`
 - Progress Bar: `edge-components/progress-bar`
@@ -102,6 +103,7 @@ This list is generated from the docs. For the current one, call `get_navigation`
 - Reactivity: `digging-deeper/reactivity`
 - Theming: `digging-deeper/theming`
 - Gestures & Animation: `digging-deeper/gestures`
+- Native Motion: `digging-deeper/native-motion`
 - Search: `digging-deeper/search`
 - Accessibility: `digging-deeper/accessibility`
 - Localization: `digging-deeper/localization`

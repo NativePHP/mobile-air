@@ -465,7 +465,26 @@ struct NodeView: View, Equatable {
     }
 
     var body: some View {
-        ResolvedNodeView(node: node.resolved(forWidth: windowWidth > 0 ? windowWidth : availableWidth))
+        let node = node.resolved(forWidth: windowWidth > 0 ? windowWidth : availableWidth)
+
+        if NodeMarginModifier.props.contains(where: { node.props.has($0) }) {
+            ResolvedNodeView(node: node).modifier(NodeMarginModifier(layout: node.layout, props: node.props))
+        } else {
+            ResolvedNodeView(node: node)
+        }
+    }
+
+    /// SwiftUI's `equatable()`, which every renderer puts around a child,
+    /// plus the child's `enter` and `exit`. They have to be here: SwiftUI
+    /// doesn't see a transition that is inside an `EquatableView`, so the
+    /// child would be gone at once.
+    @ViewBuilder
+    func equatable() -> some View {
+        if node.props.has("enter") || node.props.has("exit") {
+            EquatableView(content: self).modifier(NodePresenceModifier(node: node))
+        } else {
+            EquatableView(content: self)
+        }
     }
 }
 
@@ -507,22 +526,52 @@ struct ResolvedNodeView: View, Equatable {
             // `NodeDecorationsModifier`).
             laidOut
                 .modifier(NodeDecorationsModifier(node: node, decorations: decorations))
-                .modifier(NodeLayoutAnimationModifier(signature: node.structureSignature))
+                .modifier(NodeLayoutAnimationModifier(signature: node.structureSignature, props: node.props))
         } else {
             laidOut.modifier(NodeDecorationsModifier(node: node, decorations: decorations))
         }
     }
 
+    /// Measured before anything is drawn around it, so its transforms don't
+    /// count for its size.
+    @ViewBuilder
     private var laidOut: some View {
+        if let measure = NodeMeasureModifier(props: node.props) {
+            sized.modifier(measure)
+        } else {
+            sized
+        }
+    }
+
+    @ViewBuilder
+    private var sized: some View {
+        if hasBoundLayout {
+            // As a modifier, so that a frame of the value only runs its body
+            // and not this view's, which would build the content again.
+            content.modifier(layoutModifier)
+        } else {
+            layoutModifier.apply(to: content)
+        }
+    }
+
+    private static let boundLayout = [
+        "width_sv", "height_sv", "padding-top_sv", "padding-right_sv", "padding-bottom_sv", "padding-left_sv",
+    ]
+
+    private var hasBoundLayout: Bool {
+        Self.boundLayout.contains { node.props.has($0) }
+    }
+
+    private var layoutModifier: NodeLayoutModifier {
         NodeLayoutModifier(
             layout: node.layout,
             availableWidth: availableWidth,
             availableHeight: availableHeight,
             safeAreaTop: safeAreaTop,
             safeAreaBottom: safeAreaBottom,
-            alwaysPads: node.keepsState
+            alwaysPads: node.keepsState,
+            boundProps: hasBoundLayout ? node.props : nil
         )
-        .apply(to: content)
     }
 
     // MARK: - Content Dispatch (via plugin registry)
@@ -549,7 +598,7 @@ struct ResolvedNodeView: View, Equatable {
                 direction: dir,
                 justify: node.layout?.justifyContent ?? JustifyContent.start,
                 align: node.layout?.alignItems ?? AlignItems.stretch,
-                gap: CGFloat(node.layout?.gap ?? 0),
+                gap: node.gap,
                 wrap: node.layout?.flexWrap ?? 0,
                 childNodes: node.children
             ) {
@@ -606,6 +655,9 @@ struct NodeDecorations: OptionSet {
     /// that keeps state.
     static let stable: NodeDecorations = [.fill, .border, .shadow, .opacity, .hidden]
 
+    /// The layers `NodeTouchModifier` puts on a node.
+    static let touch: NodeDecorations = [.gesture, .pressFeedback, .accessibility]
+
     init(rawValue: UInt32) {
         self.rawValue = rawValue
     }
@@ -618,38 +670,37 @@ struct NodeDecorations: OptionSet {
         let style = node.style
         let props = node.props
 
-        if (style?.bgColor ?? 0) != 0 || props.getColor("dark_bg_color", default: 0) != 0 || props.has("gradient_stops") {
+        if (style?.bgColor ?? 0) != 0 || props.getColor("dark_bg_color", default: 0) != 0 || props.has("gradient_stops")
+            || props.has("bg_sv") {
             insert(.fill)
         }
-        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") {
+        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv")
+            || node.layout?.overflow == NodeOverflow.hidden {
             insert(.clip)
         }
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
             insert(.glass)
         }
-        if (style?.borderWidth ?? 0) > 0 {
+        if (style?.borderWidth ?? 0) > 0 || props.has("border-width_sv") {
             insert(.border)
         }
-        if (style?.elevation ?? 0) > 0 {
+        if (style?.elevation ?? 0) > 0 || props.has("elevation_sv") {
             insert(.shadow)
         }
-        if props.getFloat("glow_radius", default: 0) > 0, props.getFloat("glow_opacity", default: 0) > 0 {
+        if props.getFloat("glow_radius", default: 0) > 0 || props.has("glow_radius_sv"),
+           props.getFloat("glow_opacity", default: 0) > 0 || props.has("glow_opacity_sv") {
             // The glow's halos come out a shade different without the
             // (clear) elevation shadow in front of them.
             insert([.shadow, .glow])
         }
-        if props.getFloat("blur", default: 0) > 0 {
+        if props.getFloat("blur", default: 0) > 0 || props.has("blur_sv") {
             insert(.blur)
         }
 
         let animates = props.getFloat("animate-duration", default: 0) > 0 || props.getBool("animate-loop")
-        let bound = ["translate-x", "translate-y", "scale", "rotate", "opacity"].contains {
-            !props.getString("\($0)_sv", default: "").isEmpty
+        let transformed = NodeAnimationModifier.transforms.contains {
+            props.has($0.binding) || props.getFloat($0.prop, default: $0.identity) != $0.identity
         }
-        let transformed = props.getFloat("translate-x", default: 0) != 0
-            || props.getFloat("translate-y", default: 0) != 0
-            || props.getFloat("scale", default: 1) != 1
-            || props.getFloat("rotate", default: 0) != 0
 
         // NodeStyleModifier leaves opacity to NodeAnimationModifier when the
         // node animates or binds it.
@@ -657,7 +708,7 @@ struct NodeDecorations: OptionSet {
            (style?.opacity ?? 1) != 1 || props.getFloat("dark_opacity") > 0 {
             insert(.opacity)
         }
-        if animates || bound || transformed {
+        if animates || transformed || props.has("opacity_sv") {
             insert(.animation)
         }
 
@@ -721,7 +772,7 @@ private struct NodeDecorationsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .modifier(NodeStyleModifier(style: node.style, props: node.props, nodeType: node.type, decorations: decorations))
+            .modifier(NodeStyleModifier(style: node.style, props: node.props, nodeType: node.type, clipsOverflow: node.layout?.overflow == NodeOverflow.hidden, decorations: decorations))
             // Opt-in text selection (`select-text` / `select-none`). Applied at
             // the node level so it propagates to descendant Text (SwiftUI's
             // `.textSelection` is inherited) — container-scoped like Android's
@@ -735,9 +786,14 @@ private struct NodeDecorationsModifier: ViewModifier {
                 $0.modifier(NodeContentTransitionModifier(props: node.props))
             }
             // Animation modifier runs AFTER style so it sees the resolved
-            // opacity.
+            // opacity. It puts the touch modifiers on itself, under its
+            // transforms, so a node that moves takes its taps along.
             .nodeModifier(if: decorations.contains(.animation)) {
-                $0.modifier(NodeAnimationModifier(style: node.style, props: node.props))
+                $0.modifier(NodeAnimationModifier(
+                    style: node.style,
+                    props: node.props,
+                    touch: NodeTouchModifier(node: node, decorations: decorations)
+                ))
             }
             // Shared-element morph (`ref`). Sits AFTER style and layout so
             // the frame it reports is the node's final one, padding and
@@ -746,6 +802,42 @@ private struct NodeDecorationsModifier: ViewModifier {
             .nodeModifier(if: decorations.contains(.ref)) {
                 $0.modifier(NodeHeroModifier(props: node.props))
             }
+            .nodeModifier(if: !decorations.contains(.animation) && !decorations.isDisjoint(with: .touch)) {
+                $0.modifier(NodeTouchModifier(node: node, decorations: decorations))
+            }
+            // Test-targeting identity. Same `ref` the morph pairs on, so a
+            // Maestro `id:` selector and a shared element name the same
+            // thing. A node that is one accessibility element is named in
+            // `NodeTouchModifier`, right on that element.
+            .nodeModifier(if: decorations.contains(.ref) && !decorations.contains(.accessibility)) {
+                $0.modifier(NodeIdentityModifier(node: node))
+            }
+            // Hidden (`display: none`) outside everything above, so the
+            // background and border go with the content. FlexContainer never
+            // places a hidden child and SwiftUI centres it at the container's
+            // size, so hiding only the content painted its `bg-*` over its
+            // siblings (`xl:hidden` in a row showed an empty bar).
+            .nodeModifier(if: decorations.contains(.hidden)) {
+                $0.opacity(node.layout?.display == Display.none ? 0 : 1)
+            }
+    }
+}
+
+// MARK: - Touch
+
+/// What a finger or VoiceOver can do with a node: its taps, its press
+/// feedback and the accessibility element that stands for it.
+///
+/// On a node with transforms this goes inside them (see
+/// `NodeAnimationModifier`). SwiftUI moves the drawing of what is in an
+/// `.offset` or `.scaleEffect`, not its layout frame, so a tap area attached
+/// outside them stays where the node was laid out.
+struct NodeTouchModifier: ViewModifier {
+    let node: NativeUINode
+    let decorations: NodeDecorations
+
+    func body(content: Content) -> some View {
+        content
             // Gesture FIRST (inner) — onTapGesture must be attached
             // before any simultaneousGesture wrapper or the tap is
             // starved by SwiftUI's gesture composition.
@@ -763,20 +855,10 @@ private struct NodeDecorationsModifier: ViewModifier {
             .nodeModifier(if: decorations.contains(.accessibility)) {
                 $0.modifier(NodeAccessibilityModifier(node: node))
             }
-            // Test-targeting identity. Same `ref` the morph pairs on, so a
-            // Maestro `id:` selector and a shared element name the same
-            // thing. Outside accessibility, so it names the element that
-            // modifier makes rather than being folded into it.
-            .nodeModifier(if: decorations.contains(.ref)) {
+            // Outside accessibility, so it names the element that modifier
+            // makes rather than being folded into it.
+            .nodeModifier(if: decorations.contains([.accessibility, .ref])) {
                 $0.modifier(NodeIdentityModifier(node: node))
-            }
-            // Hidden (`display: none`) outside everything above, so the
-            // background and border go with the content. FlexContainer never
-            // places a hidden child and SwiftUI centres it at the container's
-            // size, so hiding only the content painted its `bg-*` over its
-            // siblings (`xl:hidden` in a row showed an empty bar).
-            .nodeModifier(if: decorations.contains(.hidden)) {
-                $0.opacity(node.layout?.display == Display.none ? 0 : 1)
             }
     }
 }

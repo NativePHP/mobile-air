@@ -9,70 +9,76 @@ import SwiftUI
 ///   - `animate-loop`     (bool — yoyo forever between identity and configured).
 ///   - `translate-x` / `translate-y` (points, or `__sv:` wire ref).
 ///   - `scale`            (uniform; 1.0 = identity, or `__sv:` ref).
+///   - `scale-x` / `scale-y` (one axis, on top of `scale`).
 ///   - `rotate`           (degrees, or `__sv:` ref).
+///   - `rotate-x` / `rotate-y` (degrees, with depth).
+///   - `skew-x` / `skew-y` (degrees it leans over, before the others).
+///   - `perspective`      (points the eye is away, for `rotate-x`/`-y`).
+///   - `origin-x` / `origin-y` (what it scales and turns around, 0 to 1).
 ///
 /// SharedValue bindings (`__sv:` wire refs in companion `{prop}_sv`
 /// keys) take precedence over literal values when present. The
-/// modifier observes `SharedValueStore` so per-frame updates from
-/// gestures redraw at 120fps — all on the UI thread.
+/// modifier observes the values it reads from `SharedValueStore`, so
+/// per-frame updates from gestures and PHP's motions redraw only the
+/// nodes bound to them — all on the UI thread.
 ///
 /// Per-frame interpolation for STATE-CHANGE animations runs on iOS's
 /// Core Animation render server (off the main thread). Gesture-driven
 /// updates run on the main thread but at native cadence (sub-frame).
 struct NodeAnimationModifier: ViewModifier {
+    /// The transforms and where each leaves the node as it is.
+    static let transforms: [(prop: String, binding: String, identity: Float)] = [
+        ("translate-x", "translate-x_sv", 0), ("translate-y", "translate-y_sv", 0),
+        ("scale", "scale_sv", 1), ("scale-x", "scale-x_sv", 1), ("scale-y", "scale-y_sv", 1),
+        ("rotate", "rotate_sv", 0), ("rotate-x", "rotate-x_sv", 0), ("rotate-y", "rotate-y_sv", 0),
+        ("skew-x", "skew-x_sv", 0), ("skew-y", "skew-y_sv", 0),
+    ]
+
     let style: NodeStyle?
     let props: GenericProps
+    let touch: NodeTouchModifier
 
     @State private var loopActive = false
-    @ObservedObject private var store = SharedValueStore.shared
+    private let store = SharedValueStore.shared
 
     func body(content: Content) -> some View {
         let durationMs = props.getFloat("animate-duration", default: 0)
         let loop = props.getBool("animate-loop")
-        let translateX = resolveTransform("translate-x", literal: CGFloat(props.getFloat("translate-x", default: 0)))
-        let translateY = resolveTransform("translate-y", literal: CGFloat(props.getFloat("translate-y", default: 0)))
-        let scale      = resolveTransform("scale",       literal: CGFloat(props.getFloat("scale",       default: 1)))
-        let rotate     = Double(resolveTransform("rotate", literal: CGFloat(props.getFloat("rotate", default: 0))))
         let opacity: Double = {
             let ref = props.getString("opacity_sv", default: "")
             // Style opacity stays 1.0 when SV-bound (the collector routes
-            // the binding through the prop bag), so it doubles as the
-            // value shown for a wire-fresh id until the store has one.
-            let literal = CGFloat(style?.opacity ?? 1)
-            if !ref.isEmpty, let v = store.evaluate(ref, initial: literal) {
+            // the binding through the prop bag). PHP's snapshot of the
+            // value comes along, as it does for the transforms.
+            let literal = style?.opacity ?? 1
+            let snapshot = CGFloat(props.getFloat("opacity", default: Float(literal)))
+            if !ref.isEmpty, let v = store.evaluate(ref, initial: snapshot) {
                 return Double(v)
             }
             return Double(literal)
         }()
 
         let animate = durationMs > 0 || loop
-        let hasTransform = translateX != 0 || translateY != 0
-            || scale != 1 || rotate != 0
-        let hasSharedBinding = bound("translate-x") || bound("translate-y")
-            || bound("scale") || bound("rotate") || bound("opacity")
-
-        // Fast path — nothing animatable, no transform, no binding.
-        guard animate || hasTransform || hasSharedBinding else {
-            return AnyView(content)
-        }
 
         // Loop mode oscillates between identity and configured.
         // Bindings are NOT looped — they ride the shared value directly.
         let useTarget = loop ? loopActive : true
-        let appliedTx     = bound("translate-x") ? translateX : (useTarget ? translateX : 0)
-        let appliedTy     = bound("translate-y") ? translateY : (useTarget ? translateY : 0)
-        let appliedScale  = bound("scale")       ? scale      : (useTarget ? scale      : 1.0)
-        let appliedRotate = bound("rotate")      ? rotate     : (useTarget ? rotate     : 0.0)
-        let appliedOpacity = bound("opacity")    ? opacity    : (useTarget ? opacity    : 1.0)
-
+        func transform(_ prop: String, identity: Float = 0) -> CGFloat {
+            if !useTarget, !bound(prop) { return CGFloat(identity) }
+            return resolveTransform(prop, literal: CGFloat(props.getFloat(prop, default: identity)))
+        }
+        let scale = transform("scale", identity: 1)
         let snapshot = AnimatableSnapshot(
-            opacity: appliedOpacity,
-            translateX: appliedTx,
-            translateY: appliedTy,
-            scale: appliedScale,
-            rotate: appliedRotate
+            opacity: useTarget || bound("opacity") ? opacity : 1,
+            translateX: transform("translate-x"),
+            translateY: transform("translate-y"),
+            scaleX: scale * transform("scale-x", identity: 1),
+            scaleY: scale * transform("scale-y", identity: 1),
+            rotate: Double(transform("rotate")),
+            rotateX: transform("rotate-x"),
+            rotateY: transform("rotate-y"),
+            skewX: transform("skew-x"),
+            skewY: transform("skew-y")
         )
-
         let effectiveMs = durationMs > 0 ? durationMs : 600
         let baseAnim = animationFor(
             easing: props.getString("animate-easing", default: "ease-in-out"),
@@ -90,11 +96,25 @@ struct NodeAnimationModifier: ViewModifier {
         // Otherwise leave it to NodeStyleModifier.
         let applyOpacity = animate || bound("opacity")
 
+        // Runs on every frame of a bound value, so no `nodeModifier(if:)` in
+        // here: SwiftUI rebuilds its list of views for one each time.
         let view = content
-            .opacity(applyOpacity ? appliedOpacity : 1.0)
-            .scaleEffect(appliedScale)
-            .rotationEffect(.degrees(appliedRotate))
-            .offset(x: appliedTx, y: appliedTy)
+            .opacity(applyOpacity ? snapshot.opacity : 1.0)
+            // Inside the transforms, so taps land where the node is drawn.
+            // Outside the opacity, because SwiftUI sends no touches to
+            // something at 0 and a faded-out node still takes them.
+            .modifier(touch)
+            .modifier(NodeTurnEffect(
+                scaleX: snapshot.scaleX, scaleY: snapshot.scaleY,
+                rotate: snapshot.rotate, rotateX: snapshot.rotateX, rotateY: snapshot.rotateY,
+                skewX: snapshot.skewX, skewY: snapshot.skewY,
+                distance: CGFloat(props.getFloat("perspective", default: Float(NodeTurnEffect.usualDistance))),
+                origin: UnitPoint(
+                    x: CGFloat(props.getFloat("origin-x", default: 0.5)),
+                    y: CGFloat(props.getFloat("origin-y", default: 0.5))
+                )
+            ))
+            .offset(x: snapshot.translateX, y: snapshot.translateY)
             .animation(animate ? anim : nil, value: snapshot)
             .onAppear {
                 // Start the loop once this node has drawn at identity, so
@@ -109,7 +129,7 @@ struct NodeAnimationModifier: ViewModifier {
                 NextFrame.run { loopActive = true }
             }
 
-        return AnyView(view)
+        return view
     }
 
     /// If a SharedValue binding is present for `prop`, evaluate it
@@ -166,8 +186,87 @@ private struct AnimatableSnapshot: Equatable {
     let opacity: Double
     let translateX: CGFloat
     let translateY: CGFloat
-    let scale: CGFloat
+    let scaleX: CGFloat
+    let scaleY: CGFloat
     let rotate: Double
+    let rotateX: CGFloat
+    let rotateY: CGFloat
+    let skewX: CGFloat
+    let skewY: CGFloat
+}
+
+/// Leans a view over, scales it, then turns it, all around `origin`. In one effect rather
+/// than SwiftUI's own for each, because every effect in the chain costs a
+/// moving node time on every frame.
+///
+/// `rotateX` and `rotateY` turn it in depth, in degrees, usually seen from as far
+/// away as Compose's camera is (8 inches of 72 points), so both platforms
+/// draw the same depth.
+struct NodeTurnEffect: GeometryEffect {
+    static let usualDistance: CGFloat = 576
+
+    var scaleX: CGFloat = 1
+    var scaleY: CGFloat = 1
+    var rotate: Double = 0
+    var rotateX: CGFloat = 0
+    var rotateY: CGFloat = 0
+    var skewX: CGFloat = 0
+    var skewY: CGFloat = 0
+    var distance: CGFloat = usualDistance
+    var origin: UnitPoint = .center
+
+    typealias Pair = AnimatablePair<CGFloat, CGFloat>
+
+    var animatableData: AnimatablePair<AnimatablePair<Pair, Pair>, AnimatablePair<Double, Pair>> {
+        get {
+            AnimatablePair(
+                AnimatablePair(Pair(scaleX, scaleY), Pair(skewX, skewY)),
+                AnimatablePair(rotate, Pair(rotateX, rotateY))
+            )
+        }
+        set {
+            (scaleX, scaleY) = (newValue.first.first.first, newValue.first.first.second)
+            (skewX, skewY) = (newValue.first.second.first, newValue.first.second.second)
+            rotate = newValue.second.first
+            (rotateX, rotateY) = (newValue.second.second.first, newValue.second.second.second)
+        }
+    }
+
+    /// SwiftUI leaves out a transform that flattens the view to nothing, and
+    /// draws it at its full size. So a scale stops just short of 0, and a
+    /// turn just short of edge-on, too thin to see.
+    private static let least: CGFloat = 0.0001
+
+    private static func visible(_ scale: CGFloat) -> CGFloat {
+        abs(scale) < least ? least : scale
+    }
+
+    private static func angle(_ degrees: CGFloat) -> CGFloat {
+        let angle = degrees * .pi / 180
+        return abs(cos(angle)) < least ? angle + 2 * least : angle
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let center = CGPoint(x: size.width * origin.x, y: size.height * origin.y)
+        let flat = CGAffineTransform(translationX: -center.x, y: -center.y)
+            .concatenating(CGAffineTransform(a: 1, b: tan(Self.angle(skewY)), c: tan(Self.angle(skewX)), d: 1, tx: 0, ty: 0))
+            .concatenating(CGAffineTransform(scaleX: Self.visible(scaleX), y: Self.visible(scaleY)))
+            .concatenating(CGAffineTransform(rotationAngle: rotate * .pi / 180))
+        let back = CGAffineTransform(translationX: center.x, y: center.y)
+
+        guard rotateX != 0 || rotateY != 0 else {
+            return ProjectionTransform(flat.concatenating(back))
+        }
+
+        var depth = CATransform3DIdentity
+        depth.m34 = -1 / max(1, distance)
+        depth = CATransform3DRotate(depth, Self.angle(rotateX), 1, 0, 0)
+        depth = CATransform3DRotate(depth, Self.angle(rotateY), 0, 1, 0)
+
+        return ProjectionTransform(flat)
+            .concatenating(ProjectionTransform(depth))
+            .concatenating(ProjectionTransform(back))
+    }
 }
 
 // MARK: - Layout animation
@@ -187,12 +286,19 @@ private struct AnimatableSnapshot: Equatable {
 /// Reduce Motion turns it off: the frame lands at once.
 struct NodeLayoutAnimationModifier: ViewModifier {
     let signature: Int
+    let props: GenericProps
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let animation: Animation = .spring(response: 0.35, dampingFraction: 0.9)
-
     func body(content: Content) -> some View {
-        content.animation(reduceMotion ? nil : Self.animation, value: signature)
+        content.animation(reduceMotion ? nil : animation, value: signature)
+    }
+
+    /// A spring, or what `layout-duration` and `layout-easing` ask for.
+    private var animation: Animation {
+        let animation = SharedValueEasing.named("layout_easing", in: props)?
+            .animation(duration: Double(props.getFloat("layout_duration", default: 300)) / 1000)
+            ?? .spring(response: 0.35, dampingFraction: 0.9)
+        return animation.delay(Double(props.getFloat("layout_delay", default: 0)) / 1000)
     }
 }
