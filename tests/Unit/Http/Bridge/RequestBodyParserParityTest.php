@@ -178,7 +178,9 @@ it('parses a body exactly as PHP does', function (string $body, ?string $content
         'files beyond max_input_vars' => [$mp([$field('a', '1'), $field('b', '2'), $file('f1', 'x', '1'), $file('f2', 'y', '2'), $file('f3', 'z', '3'), $file('f4', 'w', '4')])],
         'max_input_nesting_level' => [$mp([$field('a[x]', 'kept'), $field('a[b][c][d][e][f]', '1'), $field('g', '2')])],
         'max_input_nesting_level for files' => [$mp([$file('a[x]', 'x', '0'), $file('a[b][c][d][e]', 'y', '1'), $file('g', 'z', '2')])],
-        'post_max_size' => [$mp([$field('a', str_repeat('x', 300001))])],
+        // From 8.6 PHP answers such a body with a 413 itself and runs no script,
+        // so there is nothing of PHP's to compare with.
+        ...(PHP_VERSION_ID < 80600 ? ['post_max_size' => [$mp([$field('a', str_repeat('x', 300001))])]] : []),
         'body ends inside a file' => [$mp([$field('a', '1'), $file('f', 'a.bin', 'abc')], false)."--{$B}\r\nContent-Disposition: form-data; name=\"g\"; filename=\"cut.bin\"\r\n\r\npartial data"],
         'body ends inside a field' => ["--{$B}\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nno end"],
         'CRLFs and a fake delimiter in content' => [$mp([$file('f', 'x', "line1\r\n\r\nline2\r\n--{$B}-not\r\n"), $field('a', "v\r\n\r\nw")])],
