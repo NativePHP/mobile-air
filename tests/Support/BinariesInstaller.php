@@ -22,7 +22,7 @@ class BinariesInstaller
 
     public ?array $versionsManifest = null;
 
-    protected bool $forcing = true;
+    public bool $forcing = true;
 
     public object $components;
 
@@ -55,6 +55,17 @@ class BinariesInstaller
     public function installAndroid(): void
     {
         $this->installPHPAndroid();
+    }
+
+    public function createIos(): void
+    {
+        $this->iosPath = base_path('nativephp/ios');
+        $this->createXcodeProject();
+    }
+
+    public function createAndroid(): void
+    {
+        $this->createAndroidStudioProject();
     }
 
     protected function binariesClient(): Client

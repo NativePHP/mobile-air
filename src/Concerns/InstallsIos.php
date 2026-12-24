@@ -6,6 +6,7 @@ use GuzzleHttp\Exception\TransferException;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\InstalledTemplate;
 use Native\Mobile\Support\PhpBinaries;
 use Native\Mobile\Support\TransferFailure;
 use ZipArchive;
@@ -50,10 +51,18 @@ trait InstallsIos
             mkdir($this->iosPath, 0755, true);
         }
 
-        $this->components->task('Creating Xcode project', fn () => File::copyDirectory(
-            base_path('vendor/nativephp/mobile/resources/xcode'),
-            $this->iosPath
-        ));
+        InstalledTemplate::forget($this->iosPath);
+
+        $this->components->task('Creating Xcode project', function () {
+            // copyDirectory() reports a failed copy by returning false, not by throwing.
+            if (! File::copyDirectory(base_path('vendor/nativephp/mobile/resources/xcode'), $this->iosPath)) {
+                return false;
+            }
+
+            InstalledTemplate::record($this->iosPath);
+
+            return true;
+        });
     }
 
     private function installPHPIos(): void

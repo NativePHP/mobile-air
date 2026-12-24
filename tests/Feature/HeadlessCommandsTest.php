@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Native\Mobile\Commands\RunCommand;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\InstalledTemplate;
 
 /*
  * The --json forms of native:run, native:status, native:devices and
@@ -18,6 +19,7 @@ beforeEach(function () {
     $this->projectPath = sys_get_temp_dir().'/nativephp_headless_test_'.uniqid();
     File::ensureDirectoryExists($this->projectPath.'/nativephp/android');
     InstalledBinaries::record($this->projectPath.'/nativephp/android');
+    InstalledTemplate::record($this->projectPath.'/nativephp/android');
     app()->setBasePath($this->projectPath);
 
     config()->set('nativephp.app_id', 'com.example.headless');
@@ -97,6 +99,22 @@ describe('native:run --json', function () {
         expect($result)->toMatchArray(['ok' => false, 'stage' => 'validate'])
             ->and($result['error'])->toContain('PHP binaries release 3.1.0')
             ->and($result['hint'])->toContain('native:install android --force')
+            ->and($exitCode)->toBe(1)
+            ->and(JsonInstallCommandFake::$calls)->toBe(0)
+            ->and(JsonRunCommandStub::$built)->toBeFalse();
+    });
+
+    it('fails on a stale native project instead of asking to reinstall', function () {
+        File::put(
+            $this->projectPath.'/nativephp/android/'.InstalledTemplate::FILE,
+            json_encode(['version' => '4.9.0', 'reference' => 'd35a9c4fedabe5b34cdd40cfe5b6a365b3c60081'])
+        );
+
+        [$result, $exitCode] = lastJsonLine('native:run', ['os' => 'android', 'udid' => 'emulator-5554', '--json' => true, '--no-interaction' => true]);
+
+        expect($result)->toMatchArray(['ok' => false, 'stage' => 'validate'])
+            ->and($result['error'])->toContain('copied from nativephp/mobile 4.9.0')
+            ->and($result['hint'])->toBe('Run `php artisan native:install android`, then retry.')
             ->and($exitCode)->toBe(1)
             ->and(JsonInstallCommandFake::$calls)->toBe(0)
             ->and(JsonRunCommandStub::$built)->toBeFalse();
