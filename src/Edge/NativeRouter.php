@@ -827,7 +827,11 @@ class NativeRouter
         $queuedSystemBacks = 0;
 
         while (! empty($this->stack)) {
-            $entry = &$this->stack[count($this->stack) - 1];
+            // Hold no reference into the stack here. A job that copies this
+            // screen runs Laravel's closure serializer, which writes the
+            // copy through such a reference into this router's stack.
+            $top = count($this->stack) - 1;
+            $entry = $this->stack[$top];
             $component = $entry['component'];
             $poppedByQueuedBack = false;
 
@@ -839,7 +843,7 @@ class NativeRouter
             // so mount() never runs and the guarded screen performs none of
             // its data loading before being turned away.
             if ($freshPush && ! ($entry['guarded'] ?? false)) {
-                $entry['guarded'] = true;
+                $this->stack[$top]['guarded'] = true;
                 $denial = $this->guard($component, $entry['uri'] ?? '');
 
                 if ($denial !== null) {
