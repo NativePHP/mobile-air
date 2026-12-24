@@ -45,6 +45,12 @@ expect()->extend('toBeOne', function () {
 |
 */
 
+/** A tap on the element bound to this method, as the device sends it to a screen's loop. */
+function tapEvent(string $method): array
+{
+    return ['type' => 0, 'callback_id' => (new CallbackRegistry)->register($method)];
+}
+
 /**
  * Render a Blade string through the native EDGE pipeline and return the
  * element tree as an array. The helper owns its whole file lifecycle:
