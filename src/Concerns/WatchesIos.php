@@ -16,8 +16,42 @@ trait WatchesIos
      * reload. The server ignores any other connection, because dev tools
      * probe listening ports. Must match `HotReloadServer.reloadCommand` in
      * resources/xcode/NativePHP/HotReloadServer.swift.
+     *
+     * The app ID follows on a line of its own, so another app that gets the
+     * request leaves it alone. Apps built before that only read the first line.
      */
     protected const IOS_RELOAD_COMMAND = 'nativephp:hot-reload';
+
+    /**
+     * What the app answers with, followed by its app ID. Must match
+     * `HotReloadServer.answerPrefix`. Apps built before they could answer just
+     * close the connection.
+     */
+    protected const IOS_RELOAD_ANSWER = 'nativephp:app ';
+
+    /**
+     * Seconds to wait for the app's answer. A running app answers within a few
+     * milliseconds. iOS accepts connections for a suspended app too, but that
+     * app says nothing until it is opened again.
+     */
+    protected float $iosReloadTimeout = 2.0;
+
+    /**
+     * Mac port that iproxy forwards to the app's own port on a physical
+     * device. Null when watching a simulator.
+     */
+    private ?int $iosAppPort = null;
+
+    /**
+     * Where iproxy writes its errors. Null when watching a simulator.
+     */
+    private ?string $iproxyLogFile = null;
+
+    /**
+     * The explanation that went with the last reload, so it is given once and
+     * not on every save.
+     */
+    private ?string $iosReloadAdvice = null;
 
     /**
      * UDID of the simulator or device being watched.
@@ -332,32 +366,119 @@ trait WatchesIos
             @unlink($intentFile);
         }
 
-        $this->triggerIosReload();
-
-        return true;
+        return $this->triggerIosReload();
     }
 
-    private function triggerIosReload(): void
+    /**
+     * Ask the watched app to reload, and say so when it didn't.
+     *
+     * @return bool Whether the reload got through, as far as we can tell: an
+     *              app built before apps could answer gets the benefit of the
+     *              doubt.
+     */
+    private function triggerIosReload(): bool
     {
+        $appId = (string) config('nativephp.app_id');
         $port = $this->iosHotReloadPort();
+        $onDevice = $this->iosAppPort !== null;
+        $usedSharedPort = false;
 
-        // Connect to the hot reload server and send the reload command
-        // For simulators this reaches the server directly (shared network)
-        // For physical devices, iproxy forwards this to the device over USB or Wi-Fi
+        $answer = $this->requestIosReload($this->iosAppPort ?? $port, $appId);
+
+        // Nobody on the app's own port: it isn't open, or it was built before
+        // apps had one and listens on the port they all share.
+        if ($onDevice && ($answer === false || $answer === '')) {
+            $refused = $answer === false;
+            $usedSharedPort = true;
+            $answer = $this->requestIosReload($port, $appId);
+
+            // A connected device refuses a port nobody listens on. iproxy just
+            // hanging up on both means it didn't find the device.
+            if ($answer === '' && ! $refused) {
+                $answer = false;
+            }
+        }
+
+        [$problem, $advice] = match (true) {
+            $answer === $appId => [null, null],
+
+            $answer === '' => [null, $onDevice
+                ? "The app on the device can't confirm reloads, so a missed one won't be reported here. To update it, run `php artisan native:install ios` and then `php artisan native:run ios`."
+                : null,
+            ],
+
+            $answer === false => $onDevice
+                ? ['not reloaded: the app is not open, or still starting', "Nothing on the device took the reload. Open {$appId} there, or save again if it was still starting, and check the device is still connected."]
+                : ["reload failed — nothing listening on port {$port}", null],
+
+            $answer === null => $usedSharedPort
+                ? ['not reloaded: a background app has the hot reload port', "An app in the background is holding the hot reload port. Open {$appId}. If it is already open, close the other NativePHP apps on the device, then close and reopen this one. To give it a port of its own, run `php artisan native:install ios` and then `php artisan native:run ios`."]
+                : ['not reloaded yet: the app is not answering', "{$appId} is not answering, so it is probably in the background. Open it to see your changes."],
+
+            default => ["not reloaded: {$answer} answered instead", "{$answer} got the reload and left it alone, because it was for {$appId}. Open {$appId}, or run `php artisan native:run ios` again."],
+        };
+
+        // Transient rather than a scrollback line: the app being down is a
+        // state, not an event, so repeating it once per save is just noise.
+        if ($problem !== null) {
+            $this->watchActivity($problem, 'yellow');
+        }
+
+        if ($advice !== null && $advice !== $this->iosReloadAdvice) {
+            $this->watchNote("<fg=yellow>{$advice}</>");
+        }
+
+        $this->iosReloadAdvice = $advice;
+
+        return $problem === null;
+    }
+
+    /**
+     * Send one reload request and wait for the app to answer it.
+     *
+     * For simulators $port is the app's hot reload server (shared network).
+     * For physical devices iproxy forwards it to the device over USB or Wi-Fi,
+     * and accepts the connection whether or not anything is listening there.
+     *
+     * @return string|false|null The ID of the app that answered, an empty
+     *                           string if the connection was closed without an
+     *                           answer, null if nothing came back in time, or
+     *                           false if nothing is listening.
+     */
+    private function requestIosReload(int $port, string $appId): string|false|null
+    {
+        $logged = strlen($this->iproxyLog());
         $socket = @fsockopen('127.0.0.1', $port, $errno, $errstr, 1);
 
-        if ($socket) {
-            @fwrite($socket, self::IOS_RELOAD_COMMAND."\n");
-
-            // Hold the connection open long enough for iproxy to forward
-            // it to the device before we close
-            usleep(200000);
-            fclose($socket);
-        } else {
-            // Transient rather than a scrollback line: the app being down is a
-            // state, not an event, so repeating it once per save is just noise.
-            $this->watchActivity("reload failed — nothing listening on port {$port} ({$errstr})", 'yellow');
+        if (! $socket) {
+            return false;
         }
+
+        @fwrite($socket, self::IOS_RELOAD_COMMAND."\n{$appId}\n");
+
+        // Waiting also keeps the connection open for as long as iproxy needs
+        // to forward the request to the device.
+        stream_set_timeout($socket, (int) $this->iosReloadTimeout, (int) (fmod($this->iosReloadTimeout, 1) * 1_000_000));
+        $answer = @fgets($socket, 512);
+        $timedOut = stream_get_meta_data($socket)['timed_out'];
+        fclose($socket);
+
+        if (is_string($answer) && str_starts_with($answer, self::IOS_RELOAD_ANSWER)) {
+            return trim(substr($answer, strlen(self::IOS_RELOAD_ANSWER)));
+        }
+
+        if ($timedOut) {
+            return null;
+        }
+
+        // iproxy also hangs up when it can't reach the port on the device. It
+        // only says so in its log.
+        return str_contains(substr($this->iproxyLog(), $logged), 'Error connecting') ? false : '';
+    }
+
+    private function iproxyLog(): string
+    {
+        return $this->iproxyLogFile === null ? '' : (string) @file_get_contents($this->iproxyLogFile);
     }
 
     /**
@@ -379,15 +500,21 @@ trait WatchesIos
             return false;
         }
 
-        // Only the Mac end needs a free port. The device end is the app's
-        // default port, which nothing on this Mac competes for, so apps
-        // launched from Xcode or the home screen are reachable too.
+        // Only the Mac end needs free ports. The device end is the app's own
+        // port, and the default one for apps built before they had their own.
+        // Neither has to be passed to the app, so apps launched from Xcode or
+        // the home screen are reachable too.
         $port = $this->pickIosHotReloadPort($target);
         $this->recordIosHotReloadPort($target, $port);
 
+        $appPort = $this->freeHostPort();
+
         // Start iproxy in the background
         $logFile = base_path('nativephp/iproxy.log');
-        exec($this->iproxyCommand($iproxyPath, $target, $port, $logFile), $output);
+        exec($this->iproxyCommand($iproxyPath, $target, [
+            $appPort => $this->iosAppHotReloadPort((string) config('nativephp.app_id')),
+            $port => self::IOS_DEFAULT_HOT_RELOAD_PORT,
+        ], $logFile), $output);
         $pid = (int) ($output[0] ?? 0);
 
         if ($pid <= 0) {
@@ -429,7 +556,10 @@ trait WatchesIos
             return false;
         }
 
-        $this->line("iproxy forwarding port {$port} to the device (PID {$pid}), log: {$logFile}");
+        $this->iosAppPort = $appPort;
+        $this->iproxyLogFile = $logFile;
+
+        $this->line("iproxy forwarding ports {$appPort} and {$port} to the device (PID {$pid}), log: {$logFile}");
 
         return true;
     }
@@ -441,13 +571,15 @@ trait WatchesIos
      * iproxy only finds USB devices, so a phone on Wi-Fi never got its
      * reloads: the connection to iproxy on localhost still succeeded, so the
      * watcher had no way to report the failure.
+     *
+     * @param  array<int, int>  $ports  Ports on the device, keyed by Mac port
      */
-    private function iproxyCommand(string $iproxyPath, string $target, int $port, string $logFile): string
+    private function iproxyCommand(string $iproxyPath, string $target, array $ports, string $logFile): string
     {
         $escapedTarget = escapeshellarg($target);
-        $devicePort = self::IOS_DEFAULT_HOT_RELOAD_PORT;
+        $pairs = implode(' ', array_map(fn (int $mac, int $device) => "{$mac}:{$device}", array_keys($ports), $ports));
 
-        return "{$iproxyPath} -l -n -u {$escapedTarget} {$port}:{$devicePort} > {$logFile} 2>&1 & echo \$!";
+        return "{$iproxyPath} -l -n -u {$escapedTarget} {$pairs} > {$logFile} 2>&1 & echo \$!";
     }
 
     private function promptForWatchTarget(): ?string
