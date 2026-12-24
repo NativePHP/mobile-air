@@ -4,6 +4,7 @@ namespace Native\Mobile\Support;
 
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Str;
 
 class BundleFileManager
 {
@@ -170,6 +171,25 @@ class BundleFileManager
         }
 
         return $patterns;
+    }
+
+    /**
+     * Delete what the app is signed and uploaded with from a staged app. The
+     * Android bundle is copied without the exclusions above, so it needs this.
+     */
+    public static function removeSigningFiles(string $appPath): void
+    {
+        $appPath = rtrim($appPath, '/\\');
+
+        foreach (array_diff(scandir($appPath) ?: [], ['.', '..']) as $name) {
+            if (! Str::is(BundleExclusions::SIGNING, $name)) {
+                continue;
+            }
+
+            $path = $appPath.DIRECTORY_SEPARATOR.$name;
+
+            is_dir($path) ? File::deleteDirectory($path) : File::delete($path);
+        }
     }
 
     /**

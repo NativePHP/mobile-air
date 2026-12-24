@@ -115,7 +115,7 @@ class BuildIosAppCommand extends Command
             $this->appPath,
             config('nativephp.cleanup_exclude_files', [])
         ));
-        $this->cleanEnvFile($this->appPath.'.env');
+        $this->cleanEnvFiles($this->appPath);
         $this->createAppZip();
     }
 
