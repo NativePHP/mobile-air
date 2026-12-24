@@ -3,6 +3,7 @@
 namespace Native\Mobile\Edge;
 
 use Native\Mobile\Edge\Exceptions\UnknownElementException;
+use Native\Mobile\Edge\Exceptions\UnreadableTagException;
 
 /**
  * Compiles <native:*> tags directly into NativeElementCollector calls,
@@ -90,12 +91,26 @@ class NativeTagPrecompiler
         'dragEnd',
         'trigger',
         'navigated',
+        'entered',
     ];
 
     /** @var string[] Plugin-declared `@event` names. */
     private static array $customElementEvents = [];
 
     private const C = '\\Native\\Mobile\\Edge\\NativeElementCollector';
+
+    /**
+     * What is between the quotes of an attribute, as patterns. A Blade echo
+     * counts as a whole, so the quotes in it don't end the attribute:
+     *
+     *     src="{{ public_path("img/logo.png") }}"
+     */
+    private const IN_DOUBLE_QUOTES = '(?:[^"{]++|'.self::BLADE_ECHO.'|\{)*+';
+
+    private const IN_SINGLE_QUOTES = '(?:[^\'{]++|'.self::BLADE_ECHO.'|\{)*+';
+
+    /** Stops at the next opening, so a stray `{{` doesn't run into a later echo. */
+    private const BLADE_ECHO = '(?>\{\{(?:(?!\{\{).)*?\}\}|\{!!(?:(?!\{!!).)*?!!\})';
 
     /** Blade conditionals other than @if that take an @else. */
     private const OTHER_ELSE_BLOCKS = ['auth', 'guest', 'can', 'cannot', 'canany', 'env', 'production', 'session', 'context', 'hasSection', 'sectionMissing'];
@@ -472,7 +487,10 @@ class NativeTagPrecompiler
         // pattern. Without that exclusion the possessive `*+` would
         // swallow the `/` and the regex would fail to match (where the
         // non-possessive form previously backtracked to release it).
-        $attrs = "((?:[^>\"'\\/]*+(?:\"[^\"]*+\"|'[^']*+')[^>\"'\\/]*+)*+|[^>\"'\\/]*+)";
+        $quoted = '(?:"'.self::IN_DOUBLE_QUOTES.'"|\''.self::IN_SINGLE_QUOTES.'\')';
+        $attrs = '((?:[^>"\'\/]*+'.$quoted.'[^>"\'\/]*+)*+|[^>"\'\/]*+)';
+
+        $this->reportUnreadableTags($value, $attrs);
 
         // 1. Self-closing tags: <native:type attrs />
         $value = preg_replace_callback(
@@ -715,8 +733,7 @@ class NativeTagPrecompiler
      */
     private function reportUnknownBareTags(string $value): void
     {
-        // A webview slot is an HTML document; its tags are not elements.
-        $scan = preg_replace('/<\s*(?:native\s*:\s*)?webview\b.*?<\/\s*(?:native\s*:\s*)?webview\s*>/s', '', $value) ?? $value;
+        $scan = $this->withoutWebviews($value);
 
         if (! preg_match_all('/<([a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*)(?=[\s\/>])/', $scan, $matches)) {
             return;
@@ -733,8 +750,47 @@ class NativeTagPrecompiler
             return;
         }
 
-        $exception = UnknownElementException::forBareTags($unknown, $this->currentViewPath());
+        $this->fail(UnknownElementException::forBareTags($unknown, $this->currentViewPath()));
+    }
 
+    /**
+     * Find element tags that the passes below can't read, going by the same
+     * pattern for the attributes, and report the first. They would be left as
+     * markup, and dropped like an unknown tag.
+     */
+    private function reportUnreadableTags(string $value, string $attrs): void
+    {
+        $name = 'native\s*:\s*[a-zA-Z0-9\-_]+';
+
+        if ($this->shortFormAlt !== null) {
+            $name .= '|(?:'.$this->shortFormAlt.')(?=[\s\/>])';
+        }
+
+        // A tag that can be read is stepped over whole, with what is in its
+        // attributes.
+        $unreadable = "/<\s*(?:{$name})\s*{$attrs}\s*\/?>(*SKIP)(*FAIL)|<\s*(?:{$name})/s";
+
+        $scan = $this->withoutWebviews($value);
+
+        if (preg_match($unreadable, $scan, $m, PREG_OFFSET_CAPTURE) !== 1) {
+            return;
+        }
+
+        // The events were renamed for the passes. Show them as they were.
+        $source = preg_replace('/(?<=\s)_(?:event-)?(?=[a-zA-Z][\w.-]*=)/', '@', substr($scan, $m[0][1]));
+
+        $this->fail(UnreadableTagException::forTag($source, $this->currentViewPath()));
+    }
+
+    /** A webview slot is an HTML document; its tags are not elements. */
+    private function withoutWebviews(string $value): string
+    {
+        return preg_replace('/<\s*(?:native\s*:\s*)?webview\b.*?<\/\s*(?:native\s*:\s*)?webview\s*>/s', '', $value) ?? $value;
+    }
+
+    /** Stop a debug build. A release build carries on without the element. */
+    private function fail(\RuntimeException $exception): void
+    {
         if (config('app.debug', false)) {
             throw $exception;
         }
@@ -1056,7 +1112,7 @@ class NativeTagPrecompiler
 
         while (($remaining = ltrim($remaining)) !== '') {
             // Dynamic attribute :name="expr"
-            if (preg_match('/^:([a-zA-Z0-9_\-]+)\s*=\s*"([^"]*)"/s', $remaining, $m)) {
+            if (preg_match('/^:([a-zA-Z0-9_\-]+)\s*=\s*"('.self::IN_DOUBLE_QUOTES.')"/s', $remaining, $m)) {
                 $parts[] = "'".addslashes($m[1])."' => (".$m[2].')';
                 $remaining = substr($remaining, strlen($m[0]));
 
@@ -1064,7 +1120,7 @@ class NativeTagPrecompiler
             }
 
             // Dynamic attribute :name='expr'
-            if (preg_match("/^:([a-zA-Z0-9_\\-]+)\\s*=\\s*'([^']*)'/s", $remaining, $m)) {
+            if (preg_match("/^:([a-zA-Z0-9_\\-]+)\\s*=\\s*'(".self::IN_SINGLE_QUOTES.")'/s", $remaining, $m)) {
                 $parts[] = "'".addslashes($m[1])."' => (".$m[2].')';
                 $remaining = substr($remaining, strlen($m[0]));
 
@@ -1074,7 +1130,7 @@ class NativeTagPrecompiler
             // Static attribute name="value". The name may end in one
             // `.modifier`, as `_doubleTap.zoom` does (an event with a
             // modifier, rewritten in __invoke()).
-            if (preg_match('/^([a-zA-Z0-9_\-]+(?:\.[a-zA-Z][a-zA-Z0-9]*)?)\s*=\s*"([^"]*)"/s', $remaining, $m)) {
+            if (preg_match('/^([a-zA-Z0-9_\-]+(?:\.[a-zA-Z][a-zA-Z0-9]*)?)\s*=\s*"('.self::IN_DOUBLE_QUOTES.')"/s', $remaining, $m)) {
                 if ($m[1] === '_change') {
                     $changes[count($parts)] = $m[2];
                 }
@@ -1085,7 +1141,7 @@ class NativeTagPrecompiler
             }
 
             // Static attribute name='value'
-            if (preg_match("/^([a-zA-Z0-9_\\-]+(?:\\.[a-zA-Z][a-zA-Z0-9]*)?)\\s*=\\s*'([^']*)'/s", $remaining, $m)) {
+            if (preg_match("/^([a-zA-Z0-9_\\-]+(?:\\.[a-zA-Z][a-zA-Z0-9]*)?)\\s*=\\s*'(".self::IN_SINGLE_QUOTES.")'/s", $remaining, $m)) {
                 if ($m[1] === '_change') {
                     $changes[count($parts)] = $m[2];
                 }

@@ -719,7 +719,7 @@ abstract class NativeComponent
         } elseif (! $hasCustomBottomNav && $layout !== null) {
             $tabBar = $layout->tabBar($this);
             if ($tabBar !== null) {
-                $tabOptions = $this->tabBarOptions();
+                $tabOptions = $this->tabBarOptionsWithPendingState();
                 // Per-screen opt-out ($hidesTabBar shortcut + tabBarOptions()
                 // builder), mirroring the NavBar handling above. On the
                 // custom-Column path hiding is identical to the layout
@@ -733,6 +733,9 @@ abstract class NativeComponent
                 }
             }
             if ($tabBar !== null) {
+                if (! empty($this->nativePendingTabBarState)) {
+                    $tabBar->mergeState($this->nativePendingTabBarState);
+                }
                 $currentUri = $this->nativeRouter?->currentUri();
                 if ($currentUri !== null || $tabOptions?->highlight !== null) {
                     $tabBar->highlight($currentUri, $tabOptions?->highlight);
@@ -1057,7 +1060,7 @@ abstract class NativeComponent
             $attrs['stackUris'] = array_column($this->nativeRouter?->getStackEntries() ?? [], 'uri');
 
             if (func_num_args() < 5) {
-                $tabOptions = $this->tabBarOptions();
+                $tabOptions = $this->tabBarOptionsWithPendingState();
             }
 
             // Per-screen tab-bar overrides ($hidesTabBar shortcut +
@@ -1538,7 +1541,42 @@ abstract class NativeComponent
      */
     public function shouldHideTabBar(): bool
     {
-        return $this->resolveHideTabBar($this->tabBarOptions());
+        return $this->resolveHideTabBar($this->tabBarOptionsWithPendingState());
+    }
+
+    /**
+     * The screen's tabBarOptions() with the per-screen keys of any
+     * `$this->setTabBar([...])` state (`hidden`, `highlight`,
+     * `activeColor`, `backgroundColor`, `font`) laid over it, so
+     * imperative state wins on both chrome paths — the same precedence
+     * setNavBar() state has over navigationOptions(). The bar-level keys
+     * reach the layout's TabBar through TabBar::mergeState().
+     */
+    private function tabBarOptionsWithPendingState(): ?TabBarOptions
+    {
+        $options = $this->tabBarOptions();
+        $state = array_filter(
+            array_intersect_key($this->nativePendingTabBarState, array_flip(['hidden', 'highlight', 'activeColor', 'backgroundColor', 'font'])),
+            fn ($value) => $value !== null,
+        );
+
+        if ($state === []) {
+            return $options;
+        }
+
+        // Copy, so a screen that hands back a cached instance isn't mutated.
+        $options = $options !== null ? clone $options : TabBarOptions::make();
+
+        if (isset($state['hidden'])) {
+            $options->hidden = (bool) $state['hidden'];
+        }
+        foreach (['highlight', 'activeColor', 'backgroundColor', 'font'] as $key) {
+            if (isset($state[$key])) {
+                $options->{$key} = (string) $state[$key];
+            }
+        }
+
+        return $options;
     }
 
     private function resolveHideTabBar(?TabBarOptions $options): bool
@@ -1560,7 +1598,14 @@ abstract class NativeComponent
     }
 
     /**
-     * Imperative override: mutate the tabbar.
+     * Imperative override: mutate the layout's tab bar at any time during
+     * the runloop. The next render reads the merged result. Keys mirror
+     * the TabBar builder (`activeColor`, `backgroundColor`, `textColor`,
+     * `font`, `labelVisibility`, `labelMaxLines`, `labelMinScale`, `dark`,
+     * `minimizeOnScroll`, `edgeBlur`, `hideOnPush`) plus the per-screen
+     * `hidden` and `highlight` (a tab id) from TabBarOptions. It wins over
+     * tabBarOptions(), and applies to the layout's bar only, not to an
+     * inline `<native:bottom-nav>`.
      */
     public function setTabBar(array $options): void
     {
@@ -2327,6 +2372,20 @@ abstract class NativeComponent
             return;
         }
 
+        // A motion with a `finished` callback has ended (SharedValue).
+        if ($eventName === SharedValue::FINISHED_EVENT) {
+            $this->nativeEventUnheard = ! $this->runMotionFinished($payload);
+
+            return;
+        }
+
+        // Something a SharedValue's onChange() watches has changed.
+        if ($eventName === SharedValue::CHANGED_EVENT) {
+            $this->nativeEventUnheard = ! $this->runValueChanged($payload);
+
+            return;
+        }
+
         // A runloop extension may claim the event as its own plumbing (an
         // answer to a request it made while the loop blocked, say). A
         // claimed event reaches no listener, and the re-render at the top
@@ -2969,6 +3028,65 @@ abstract class NativeComponent
             NativeCallbacks::forget($id);
             AsyncTaskRegistry::forget($id);
         }
+    }
+
+    /**
+     * Run the `finished` callback of a motion, on the component it was
+     * written in. Like an async task's, it is dropped once that component, or
+     * the screen that started the motion, is no longer showing. Returns
+     * whether it ran.
+     */
+    private function runMotionFinished(mixed $payload): bool
+    {
+        $token = is_array($payload) ? ($payload['token'] ?? null) : null;
+        $taken = is_string($token) ? SharedValue::takeFinished($token) : null;
+
+        if ($taken === null) {
+            return false;
+        }
+
+        [$callback, $origin] = $taken;
+        $writtenIn = (new \ReflectionFunction($callback))->getClosureThis();
+
+        return $this->runWhereShowing($callback, $writtenIn instanceof self ? $writtenIn : $origin, 'motion finished');
+    }
+
+    /** Run what `SharedValue::onChange()` was given. Returns whether it ran. */
+    private function runValueChanged(mixed $payload): bool
+    {
+        $token = is_array($payload) ? ($payload['token'] ?? null) : null;
+        $value = is_array($payload) ? ($payload['value'] ?? null) : null;
+
+        if (! is_string($token) || ! is_numeric($value)) {
+            return false;
+        }
+
+        $changed = SharedValue::changed($token, (float) $value);
+
+        if ($changed === null) {
+            return false;
+        }
+
+        [$callback, $owner] = $changed;
+
+        try {
+            return $this->runWhereShowing(fn () => $callback((float) $value), $owner, 'value changed');
+        } finally {
+            SharedValue::heard($token);
+        }
+    }
+
+    private function runWhereShowing(\Closure $callback, ?self $owner, string $why): bool
+    {
+        if ($owner !== null && ! in_array($owner, iterator_to_array($this->componentTree(), false), true)) {
+            NativeRouter::debugLog("{$why}: dropped, the component it belongs to is no longer showing");
+
+            return false;
+        }
+
+        ($owner ?? $this)->__runHandler($callback);
+
+        return true;
     }
 
     /**

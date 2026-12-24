@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.AnimationVector2D
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
@@ -37,6 +38,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.round
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
@@ -105,7 +107,41 @@ internal fun rowChildDefinite(node: NativeUINode): Boolean {
     val layout = node.layout ?: return false
     return layout.flexGrow > 0f ||
         layout.widthMode == SizeMode.FILL ||
-        ((layout.widthMode == SizeMode.FIXED || layout.widthMode == SizeMode.PERCENT) && layout.width > 0f)
+        ((layout.widthMode == SizeMode.FIXED || layout.widthMode == SizeMode.PERCENT) && layout.width > 0f) ||
+        flexBasisMainSize(node, isRow = true) != null
+}
+
+/**
+ * The main-axis size a child's `flex_basis` gives it, in dp, or null when
+ * the basis leaves the existing sizing alone. Mirrors FlexContainer.swift's
+ * hypothetical main size: an explicit basis wins, else a growing child
+ * starts from 0, else it takes its content size.
+ *
+ *  - No basis (mode unset): null, so nothing changes for nodes that send none.
+ *  - flex-grow > 0, or main-axis FILL (which iOS promotes to grow 1): null.
+ *    These children get `Modifier.weight()`, which hands out the room left
+ *    after the unweighted siblings, i.e. growth from a basis of 0. That is
+ *    exactly Tailwind's `flex-1` (grow 1, shrink 1, basis 0). A grown child
+ *    with a basis above 0 also gets only its weighted share; iOS adds the
+ *    basis to the share, and the two agree only when bases are proportional
+ *    to the grow factors.
+ *  - Basis 0 without growth: null. iOS then takes the measured content size
+ *    anyway (its re-measure keeps the larger value), as Android already does.
+ *  - An explicit main-axis size (`w-*` in a row, `h-*` in a column, or a
+ *    percent): null, so the authored size still decides what is drawn.
+ *  - Otherwise the basis: a row child is that wide (text wraps to it, as
+ *    iOS proposes that width), and a column child is at least that tall
+ *    (iOS keeps the larger of the basis and the content height).
+ */
+internal fun flexBasisMainSize(node: NativeUINode, isRow: Boolean): Float? {
+    val layout = node.layout ?: return null
+    if (layout.flexBasisMode != FlexBasisMode.SET || layout.flexBasis <= 0f) return null
+    if (layout.flexGrow > 0f) return null
+    val mainMode = if (isRow) layout.widthMode else layout.heightMode
+    val mainSize = if (isRow) layout.width else layout.height
+    if (mainMode == SizeMode.FILL) return null
+    if ((mainMode == SizeMode.FIXED || mainMode == SizeMode.PERCENT) && mainSize > 0f) return null
+    return layout.flexBasis
 }
 
 object AlignItems {
@@ -135,6 +171,12 @@ object PositionType {
     const val ABSOLUTE = 1
 }
 
+object Overflow {
+    const val VISIBLE = 0
+    const val HIDDEN = 1
+    const val SCROLL = 2
+}
+
 object Display {
     const val FLEX = 0
     const val NONE = 1
@@ -147,6 +189,7 @@ object Display {
  *   - justify_content → Arrangement
  *   - align_items → Alignment
  *   - flex_grow → Modifier.weight()
+ *   - flex_basis → width (row) / min height (column), see flexBasisMainSize
  *   - gap → Arrangement.spacedBy()
  *   - FILL width/height → fillMaxWidth/fillMaxHeight
  *   - FIXED width/height → width/height
@@ -272,11 +315,16 @@ private fun AbsolutePositionedChild(node: NativeUINode, modifier: Modifier) {
         val bottomPx = bottom.dp.roundToPx()
         val stretchW = if (hasLeft && hasRight) (boundsW - leftPx - rightPx).coerceAtLeast(0) else null
         val stretchH = if (hasTop && hasBottom) (boundsH - topPx - bottomPx).coerceAtLeast(0) else null
+        // A `w-[700]` keeps its size in a smaller container and hangs over the
+        // edge, as in CSS and on iOS. Without a size of its own a child still
+        // measures within the container.
+        val fixedW = if (l?.widthMode == SizeMode.FIXED) l.width.dp.roundToPx() else 0
+        val fixedH = if (l?.heightMode == SizeMode.FIXED) l.height.dp.roundToPx() else 0
         val childConstraints = Constraints(
             minWidth = stretchW ?: 0,
-            maxWidth = stretchW ?: boundsW,
+            maxWidth = stretchW ?: max(boundsW, fixedW),
             minHeight = stretchH ?: 0,
-            maxHeight = stretchH ?: boundsH
+            maxHeight = stretchH ?: max(boundsH, fixedH)
         )
         // A NodeView normally emits exactly one measurable, but a renderer
         // can legitimately emit none (display:none) — don't assume.
@@ -477,6 +525,29 @@ private class RowLayoutChoice {
  */
 val LocalAnimateLayoutChildren = staticCompositionLocalOf { false }
 
+/** The props of that node, for its `layout-duration`, `-easing` and `-delay`. */
+internal val LocalLayoutTiming = staticCompositionLocalOf<GenericProps?> { null }
+
+/** How long after a change the children start to move. */
+fun layoutDelay(props: GenericProps): Int = props.getFloat("layout_delay", 0f).toInt().coerceAtLeast(0)
+
+/**
+ * How a child of a container with `animate-layout` slides to its new place: a
+ * spring close to iOS's, or what the container's `layout-duration` and
+ * `layout-easing` ask for. For a list's `animateItem()` too.
+ */
+fun layoutPlacementSpec(props: GenericProps): FiniteAnimationSpec<IntOffset> {
+    val easing = SharedValueEasing.named("layout_easing", props)
+    return when {
+        easing != null -> tween(
+            durationMillis = props.getFloat("layout_duration", 300f).toInt().coerceAtLeast(0),
+            delayMillis = layoutDelay(props),
+            easing = easing.forCompose(),
+        )
+        else -> LayoutPlacementSpec
+    }
+}
+
 /**
  * Motion state for the children of one container with `animate-layout`,
  * kept by node id and type rather than in each child's composition. The
@@ -489,10 +560,11 @@ private class LayoutAnimationState(val scope: CoroutineScope) {
      *  hasn't seen before is new and fades in. Not state: flipping it must
      *  not recompose the container. */
     var settled = false
+    var timing: GenericProps? = null
     val children = HashMap<Pair<Int, String>, ChildMotion>()
 
     fun motion(node: NativeUINode): ChildMotion =
-        children.getOrPut(node.id to node.type) { ChildMotion(appearing = settled) }
+        children.getOrPut(node.id to node.type) { ChildMotion(appearing = settled && !node.props.has("enter")) }
 
     /** Forgets children that have gone and starts the fades of new ones. */
     fun afterFrame(childNodes: List<NativeUINode>) {
@@ -501,7 +573,8 @@ private class LayoutAnimationState(val scope: CoroutineScope) {
         children.keys.retainAll(present)
         for (motion in children.values) {
             if (motion.alpha.targetValue < 1f) {
-                scope.launch { motion.alpha.animateTo(1f, tween(durationMillis = 220)) }
+                val delay = timing?.let(::layoutDelay) ?: 0
+                scope.launch { motion.alpha.animateTo(1f, tween(durationMillis = 220, delayMillis = delay)) }
             }
         }
     }
@@ -513,12 +586,16 @@ private class ChildMotion(appearing: Boolean) {
     /** Where the container placed the child last, before the offset below. */
     val target = mutableStateOf<IntOffset?>(null)
     var placement: Animatable<IntOffset, AnimationVector2D>? = null
+
+    /** Where it is on its way to, or about to be. */
+    var heading: IntOffset? = null
 }
 
 @Composable
 private fun rememberLayoutAnimation(childNodes: List<NativeUINode>): LayoutAnimationState {
     val scope = rememberCoroutineScope()
     val state = remember { LayoutAnimationState(scope) }
+    state.timing = LocalLayoutTiming.current
     SideEffect { state.afterFrame(childNodes) }
     return state
 }
@@ -539,7 +616,7 @@ private fun AnimatedLayoutChild(
         content(Modifier)
         return
     }
-    val animated = Modifier.layoutMotion(animation.motion(node), animation.scope)
+    val animated = Modifier.layoutMotion(animation.motion(node), animation)
     CompositionLocalProvider(LocalAnimateLayoutChildren provides false) {
         content(animated)
     }
@@ -564,14 +641,21 @@ private val LayoutPlacementSpec = spring(
  * Removed children aren't faded out: a plain Column has nothing left to draw
  * once a child is gone. A lazy list's `animateItem()` does fade them.
  */
-private fun Modifier.layoutMotion(motion: ChildMotion, scope: CoroutineScope): Modifier = this
+private fun Modifier.layoutMotion(motion: ChildMotion, animation: LayoutAnimationState): Modifier = this
     .onPlaced { motion.target.value = it.positionInParent().round() }
     .offset {
         val now = motion.target.value ?: return@offset IntOffset.Zero
         val anim = motion.placement
             ?: Animatable(now, IntOffset.VectorConverter).also { motion.placement = it }
-        if (anim.targetValue != now) {
-            scope.launch { anim.animateTo(now, LayoutPlacementSpec) }
+        if ((motion.heading ?: anim.targetValue) != now) {
+            motion.heading = now
+            val timing = animation.timing
+            animation.scope.launch {
+                if (timing == null) return@launch run { anim.animateTo(now, LayoutPlacementSpec) }
+                // The easing brings its own delay.
+                if (!timing.has("layout_easing")) delay(layoutDelay(timing).toLong())
+                anim.animateTo(now, layoutPlacementSpec(timing))
+            }
         }
         anim.value - now
     }
@@ -585,7 +669,8 @@ private fun Modifier.layoutMotion(motion: ChildMotion, scope: CoroutineScope): M
 internal fun rowChildKeepsWidth(node: NativeUINode): Boolean {
     val layout = node.layout ?: return false
     if (rowChildWeight(node) > 0f) return false
-    return layout.flexShrink == 0f || (layout.widthMode == SizeMode.FIXED && layout.width > 0f)
+    return layout.flexShrink == 0f || (layout.widthMode == SizeMode.FIXED && layout.width > 0f) ||
+        flexBasisMainSize(node, isRow = true) != null
 }
 
 /** The Row weight `buildChildModifier` gives a row child: its flex-grow, or 1 for `w-full`. */
@@ -876,11 +961,16 @@ private fun buildChildModifier(
         } else mod
     }
 
+    // A size bound to a shared value is applied by the node itself
+    // (Modifier.boundSize), so nothing here may hold it to another one.
+    val boundWidth = node.props.has("width_sv")
+    val boundHeight = node.props.has("height_sv")
+
     // Main axis: fixed size
-    if (isRow && layout?.widthMode == SizeMode.FIXED && (layout.width) > 0f) {
+    if (isRow && !boundWidth && layout?.widthMode == SizeMode.FIXED && (layout.width) > 0f) {
         mod = mod.width(layout.width.dp)
     }
-    if (!isRow && layout?.heightMode == SizeMode.FIXED && (layout.height) > 0f) {
+    if (!isRow && !boundHeight && layout?.heightMode == SizeMode.FIXED && (layout.height) > 0f) {
         mod = mod.height(layout.height.dp)
     }
 
@@ -891,6 +981,12 @@ private fun buildChildModifier(
     }
     if (!isRow && layout?.heightMode == SizeMode.PERCENT && (layout.height) > 0f) {
         mod = mod.fillMaxHeight((layout.height / 100f).coerceIn(0f, 1f))
+    }
+
+    // Main axis: flex_basis (see flexBasisMainSize). Weighted children and
+    // children with an authored main size get null and are left as above.
+    flexBasisMainSize(node, isRow)?.let { basis ->
+        mod = if (isRow) mod.width(basis.dp) else mod.heightIn(min = basis.dp)
     }
 
     // Cross axis: fixed or fill
@@ -904,6 +1000,7 @@ private fun buildChildModifier(
     val effectiveAlign = if ((layout?.alignSelf ?: 0) > 0) layout!!.alignSelf else align
     if (isRow) {
         when {
+            boundHeight -> {}
             layout?.heightMode == SizeMode.FIXED && (layout.height) > 0f -> mod = mod.height(layout.height.dp)
             layout?.heightMode == SizeMode.PERCENT && (layout.height) > 0f ->
                 mod = mod.fillMaxHeight((layout.height / 100f).coerceIn(0f, 1f))
@@ -926,6 +1023,7 @@ private fun buildChildModifier(
         // content-sized row child, fillMaxWidth would take the whole line.
         val stretchesWidth = LocalDefiniteWidth.current && columnChildStretches(node, align)
         when {
+            boundWidth -> {}
             layout?.widthMode == SizeMode.FIXED && (layout.width) > 0f -> mod = mod.width(layout.width.dp)
             layout?.widthMode == SizeMode.PERCENT && (layout.width) > 0f ->
                 mod = mod.fillMaxWidth((layout.width / 100f).coerceIn(0f, 1f))

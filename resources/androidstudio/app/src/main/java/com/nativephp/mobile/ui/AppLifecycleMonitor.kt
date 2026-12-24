@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import android.os.SystemClock
 import com.nativephp.mobile.ui.nativerender.NativeElementBridge
+import com.nativephp.mobile.ui.nativerender.SharedValueAnimator
 import org.json.JSONObject
 
 /**
@@ -49,6 +50,7 @@ object AppLifecycleMonitor : Application.ActivityLifecycleCallbacks {
     override fun onActivityStarted(activity: Activity) {
         val returning = startedActivities == 0
         startedActivities++
+        if (returning) SharedValueAnimator.resume()
 
         val since = backgroundedAt
         if (!returning || since == null) {
@@ -66,6 +68,7 @@ object AppLifecycleMonitor : Application.ActivityLifecycleCallbacks {
 
     override fun onActivityStopped(activity: Activity) {
         startedActivities = maxOf(0, startedActivities - 1)
+        if (startedActivities == 0) SharedValueAnimator.pause()
 
         if (startedActivities > 0 || activity.isChangingConfigurations) {
             return
