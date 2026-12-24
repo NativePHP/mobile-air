@@ -25,6 +25,10 @@ struct NodeStyleModifier: ViewModifier {
     /// behind the rectangular node frame — that produces a ghost rectangle
     /// behind the visible button capsule.
     static let glassHandledByRenderer: Set<String> = ["button", "chip", "badge"]
+
+    /// Element types whose border is what their own renderer draws: a line's
+    /// `border-*` is its stroke. Drawn here too, it put a box around the line.
+    static let borderHandledByRenderer: Set<String> = ["line"]
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
