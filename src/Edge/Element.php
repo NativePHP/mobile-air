@@ -944,7 +944,7 @@ abstract class Element
      * and the elements inside it are numbered within the block. See
      * NativeElementCollector::openBlock().
      *
-     * @internal Set by NativeElementCollector.
+     * @internal Set by NativeElementCollector and NativeComponent::wrapWithNativeChrome().
      */
     public function placeAt(?string $position): static
     {
