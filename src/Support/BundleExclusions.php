@@ -35,9 +35,17 @@ class BundleExclusions
         '*.js',
         '*.md',
         '*.xml',
-        '*.jks',
         '*.zip',
         '.env.example',
+
+        // What the app is signed and uploaded with. native:credentials keeps
+        // it all in credentials/, and some apps have it in the root.
+        'credentials',
+        '*.jks',
+        '*.keystore',
+        '*.mobileprovision',
+        '*.p12',
+        '*.p8',
     ];
 
     /** Excluded during copy only — kept after composer install regenerates them. */
