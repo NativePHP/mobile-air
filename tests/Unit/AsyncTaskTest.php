@@ -24,27 +24,6 @@ class BuildReportTask extends AsyncTask
 /** A subclass that forgets to declare handle() — the common mistake. */
 class HandlelessTask extends AsyncTask {}
 
-/**
- * Produces a closure auto-bound to $this — exactly what happens when a closure
- * is written inside a component method.
- */
-class BoundClosureFactory
-{
-    public function make(): Closure
-    {
-        return fn () => 'nope';
-    }
-}
-
-it('rejects a non-static (bound) work closure at dispatch time', function () {
-    // Inside a component method a closure is auto-bound to $this; reflect on that
-    // and reject so the footgun fails loud, in the handler.
-    $boundToObject = (new BoundClosureFactory)->make();
-
-    expect(fn () => PendingAsyncTask::forClosure($boundToObject))
-        ->toThrow(InvalidArgumentException::class);
-});
-
 it('leaves nothing registered for a task whose work cannot be serialized', function () {
     $lines = (static fn () => yield 'row')();
     $task = PendingAsyncTask::forClosure(static fn () => $lines)->finished(fn () => null)->failed(fn () => null);
@@ -217,8 +196,8 @@ it('invokes a task work envelope by calling handle()', function () {
 it('rejects an AsyncTask subclass with no handle() at dispatch time', function () {
     AsyncTask::fake();
 
-    // Same contract as the static-closure guard: fail in the handler the
-    // developer is looking at, not as a generic ->failed() from a thread.
+    // Fail in the handler the developer is looking at, not as a generic
+    // ->failed() from a thread.
     expect(fn () => HandlelessTask::dispatch('x'))
         ->toThrow(InvalidArgumentException::class);
 });

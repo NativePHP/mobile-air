@@ -12,7 +12,8 @@ use Throwable;
  * the outcome to {@see AsyncTaskTransport} for delivery back to the UI runloop.
  *
  * A "work envelope" is one of:
- *   - ['kind' => 'closure', 'closure' => SerializableClosure]
+ *   - ['kind' => 'closure', 'closure' => SerializableClosure], and 'wrapped' => true
+ *     when that closure gives the one to run, as ThisCopy makes it for a `$this`
  *   - ['kind' => 'task',    'task' => class-string, 'args' => array]
  *
  * The envelope is PHP-serialized (not JSON) so the SerializableClosure and any
@@ -78,15 +79,7 @@ class AsyncTaskRunner
         $kind = $work['kind'] ?? null;
 
         if ($kind === 'closure') {
-            $closure = $work['closure'] ?? null;
-            if ($closure instanceof SerializableClosure) {
-                $closure = $closure->getClosure();
-            }
-            if (! $closure instanceof \Closure) {
-                throw new \RuntimeException('Async task closure could not be reconstructed.');
-            }
-
-            return $closure();
+            return static::closure($work)();
         }
 
         if ($kind === 'task') {
@@ -102,6 +95,22 @@ class AsyncTaskRunner
         }
 
         throw new \RuntimeException('Unknown async task work kind ['.(string) $kind.'].');
+    }
+
+    /** The closure of an envelope, bound to the `$this` that came along when it arrived wrapped. */
+    public static function closure(array $work): \Closure
+    {
+        $closure = $work['closure'] ?? null;
+
+        if ($closure instanceof SerializableClosure) {
+            $closure = $closure->getClosure();
+        }
+
+        if (! $closure instanceof \Closure) {
+            throw new \RuntimeException('Async task closure could not be reconstructed.');
+        }
+
+        return isset($work['wrapped']) ? $closure() : $closure;
     }
 
     /**
