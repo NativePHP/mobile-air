@@ -19,3 +19,12 @@ parameters:
         - '#Unsafe usage of new static#'
         - '#Access to an undefined property#'
         - '#Attribute class Deprecated does not exist#'
+        # Options read in a trait are checked against every command using it.
+        # These two never reach the code: native:watch doesn't call runIos(),
+        # and native:build only looks up the App Store's build number.
+        -
+            message: '#^Command "native:watch" does not have (option|argument) "#'
+            path: src/Concerns/RunsIos.php
+        -
+            message: '#^Command "native:build" does not have option "google-service-key"#'
+            path: src/Concerns/ChecksLatestBuildNumber.php

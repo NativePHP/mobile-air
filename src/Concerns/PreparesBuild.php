@@ -818,8 +818,9 @@ trait PreparesBuild
             return;
         }
 
-        // Check if --output option was specified
-        $outputOption = $this->option('output');
+        // Check if --output option was specified. native:run shares this
+        // trait but has no --output option, so ask before reading it.
+        $outputOption = $this->hasOption('output') ? $this->input->getOption('output') : null;
         if (! $outputOption) {
             return;
         }
