@@ -375,6 +375,9 @@ Built into core (`Native\Mobile\Facades`):
 - `Dialog`: `alert($title, $message, ['Cancel', 'Delete'])` (answer arrives as `ButtonPressed`), `toast('Saved')`.
 - `File` and `System`: `System::isIos()`, `isAndroid()`, `platform()`, `appearance()`, `isDarkMode()`, `orientation()`.
   Blade has `@ios` / `@android` blocks.
+- `PushNotifications::setBadge($count)` sets the app icon number on iOS and does nothing on Android.
+  `PushNotifications::removeDelivered($thread)` removes delivered notifications matching an iOS `thread-id` or
+  Android tag or group. Both work without a push plugin. `clearBadge()` still requires one.
 - `AppBackgrounded` and `AppForegrounded($secondsAway)` fire when the app leaves and returns (not on cold launch);
   `onResume()` doesn't.
 
