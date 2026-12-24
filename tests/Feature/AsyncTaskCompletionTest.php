@@ -13,34 +13,7 @@ use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskTransport;
 use Native\Mobile\Support\NativeCallbacks;
 use Native\Mobile\Testing\FakeBridge;
-
-/**
- * Minimal component double that lets a test drive the native-event path and
- * observe state mutations from async completion callbacks.
- */
-class AsyncScreenDouble extends NativeComponent
-{
-    public mixed $result = null;
-
-    public ?string $error = null;
-
-    public mixed $sharedResult = null;
-
-    public function fireEvent(array $event): void
-    {
-        $this->dispatchNativeEvent($event);
-    }
-
-    /** Run the #[On] reflection scan the runloop normally performs on entry. */
-    public function bootListeners(): static
-    {
-        $scan = new ReflectionMethod(NativeComponent::class, 'registerNativeEventListeners');
-        $scan->setAccessible(true);
-        $scan->invoke($this);
-
-        return $this;
-    }
-}
+use Tests\Support\AsyncScreenDouble;
 
 /**
  * A shared() consumer written the way a real screen writes one: an #[On] method
@@ -71,11 +44,6 @@ function setActiveComponent(?NativeComponent $component): void
     $prop = new ReflectionProperty(NativeComponent::class, 'nativeActiveComponent');
     $prop->setAccessible(true);
     $prop->setValue(null, $component !== null ? WeakReference::create($component) : null);
-}
-
-function finishedEvent(string $id, mixed $result): array
-{
-    return ['type' => 20, 'event' => AsyncTaskFinished::class, 'payload' => ['id' => $id, 'result' => $result]];
 }
 
 afterEach(function () {
@@ -143,7 +111,7 @@ it('drops the callback when the origin screen has been freed and its object id r
 it('runs a child component\'s finished() callback against that child, not the screen', function () {
     $screen = new AsyncScreenDouble;
     $child = new AsyncScreenDouble;
-    (fn () => $this->nativeChildComponents = ['card' => $child])->call($screen);
+    $screen->withChildren($child);
     setActiveComponent($screen);
 
     $id = 'a2c';
@@ -187,18 +155,14 @@ it('routes a failed() callback an AsyncTaskException with the original message',
         $this->error = $e->getMessage();
     });
 
-    $screen->fireEvent([
-        'type' => 20,
-        'event' => AsyncTaskFailed::class,
-        'payload' => ['id' => $id, 'exceptionClass' => 'RuntimeException', 'message' => 'kaboom', 'trace' => null],
-    ]);
+    $screen->fireEvent(failedEvent($id, 'kaboom'));
 
     expect($screen->error)->toBe('kaboom');
 });
 
 it('drops the work of a task that timed out while it waited for a background context', function () {
     config(['app.key' => 'base64:'.base64_encode(Encrypter::generateKey('AES-256-CBC'))]);
-    $bridge = FakeBridge::enable()->respondTo('AsyncTask.Dispatch', ['success' => true]);
+    asyncBridge();
 
     $screen = new AsyncScreenDouble;
     setActiveComponent($screen);
@@ -212,11 +176,7 @@ it('drops the work of a task that timed out while it waited for a background con
     $task->start();
 
     // Every context is busy, so the watchdog fails it before one picks it up.
-    $screen->fireEvent([
-        'type' => 20,
-        'event' => AsyncTaskFailed::class,
-        'payload' => ['id' => $id, 'exceptionClass' => 'RuntimeException', 'message' => 'The async task did not complete within 5 seconds.', 'trace' => null],
-    ]);
+    $screen->fireEvent(failedEvent($id, 'The async task did not complete within 5 seconds.'));
 
     expect($screen->error)->toBe('The async task did not complete within 5 seconds.')
         // When a context frees up, there is nothing left to run.
@@ -269,11 +229,7 @@ it('delivers a shared() failure to an #[On] listener with the failure fields', f
     AsyncTaskRegistry::register($id, $origin, 'report-ready');
 
     setActiveComponent($screen);
-    $screen->fireEvent([
-        'type' => 20,
-        'event' => AsyncTaskFailed::class,
-        'payload' => ['id' => $id, 'exceptionClass' => 'RuntimeException', 'message' => 'kaboom', 'trace' => null],
-    ]);
+    $screen->fireEvent(failedEvent($id, 'kaboom'));
 
     // A failure payload has no `result` key, so the parameter's default is used.
     // That is why every #[On] parameter needs one.
@@ -290,7 +246,7 @@ it('registers async callbacks in memory only, so a dispatch costs no cache write
     // hand-calling register(): the point of the test is that PendingAsyncTask
     // passes durable: false, and hand-registering would pass whatever the test
     // itself chose no matter what the dispatch path does.
-    FakeBridge::enable()->respondTo('AsyncTask.Dispatch', ['success' => true]);
+    asyncBridge();
 
     // The payload is sealed with the app key, which every app on a device has.
     config(['app.key' => 'base64:'.base64_encode(Encrypter::generateKey('AES-256-CBC'))]);
@@ -408,9 +364,31 @@ it('keeps a completion that lands while the transition is being signalled', func
     FakeBridge::disable();
 });
 
+it('treats the events a wait put back as the oldest ones at a transition', function () {
+    $bridge = FakeBridge::enable();
+    $router = new NativeRouter;
+
+    $back = ['type' => NativeComponent::EVENT_SYSTEM_BACK];
+    $first = ['type' => 20, 'event' => 'App\\Events\\First', 'payload' => []];
+    $second = ['type' => 20, 'event' => 'App\\Events\\Second', 'payload' => []];
+
+    $router->putBack($back, tapEvent('first'), $first);
+    $bridge->queueEvent($second);
+    $bridge->queueEvent($back);
+
+    $backs = (new ReflectionMethod(NativeRouter::class, 'takeQueuedSystemBacks'))->invoke($router);
+
+    expect($backs)->toBe(2)
+        ->and($router->takeCarriedEvent())->toBe($first)
+        ->and($router->takeCarriedEvent())->toBe($second)
+        ->and($router->takeCarriedEvent())->toBeNull();
+
+    FakeBridge::disable();
+});
+
 it('scopes an anyScreen() task to no screen, so whichever screen is on top runs its callback', function () {
     config(['app.key' => 'base64:'.base64_encode(Encrypter::generateKey('AES-256-CBC'))]);
-    FakeBridge::enable()->respondTo('AsyncTask.Dispatch', ['success' => true]);
+    asyncBridge();
     $origin = new AsyncScreenDouble;
     setActiveComponent($origin);
 
@@ -434,3 +412,31 @@ it('scopes an anyScreen() task to no screen, so whichever screen is on top runs 
     unset($GLOBALS['anyScreenResult']);
     FakeBridge::disable();
 });
+
+it('runs the callback of an anyScreen() task for the screen on top, and drops one written in a screen that is covered', function (string $written, mixed $onTop, mixed $covered) {
+    config(['app.key' => 'base64:'.base64_encode(Encrypter::generateKey('AES-256-CBC'))]);
+    asyncBridge();
+    $origin = new AsyncScreenDouble;
+    setActiveComponent($origin);
+
+    $finished = function ($result) {
+        $this->result = $result;
+    };
+
+    $pending = AsyncTask::dispatch(static fn () => 'routes')
+        ->anyScreen()
+        ->finished($written === 'in the screen' ? Closure::bind($finished, $origin, AsyncScreenDouble::class) : $finished);
+    $pending->start();
+
+    $current = new AsyncScreenDouble;
+    setActiveComponent($current);
+    $current->fireEvent(finishedEvent($pending->getId(), 'routes'));
+
+    expect($current->result)->toBe($onTop)
+        ->and($origin->result)->toBe($covered);
+
+    FakeBridge::disable();
+})->with([
+    'written outside a component' => ['outside', 'routes', null],
+    'written in the screen that is covered' => ['in the screen', null, null],
+]);

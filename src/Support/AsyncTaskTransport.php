@@ -5,8 +5,14 @@ namespace Native\Mobile\Support;
 use Illuminate\Encryption\Encrypter;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Native\Mobile\Edge\NativeComponent;
+use Native\Mobile\Edge\TreeObservers;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
 use Native\Mobile\Events\Async\AsyncTaskFinished;
+use Native\Mobile\Exceptions\AsyncTaskException;
+use Native\Mobile\Exceptions\AsyncTaskWaitStoppedException;
+use Native\Mobile\PendingAsyncTask;
+use Native\Mobile\Testing\FakeBridge;
 use Symfony\Component\Process\Process;
 
 /**
@@ -204,6 +210,138 @@ class AsyncTaskTransport
         $decoded = json_decode($result, true);
 
         return is_array($decoded) && ($decoded['success'] ?? false) === true;
+    }
+
+    // ── Waiting (UI context) ────────────────────────
+
+    /** How long a wait may run past the deadline of its tasks, in ms. */
+    protected const WAIT_GRACE_MS = 1000;
+
+    /** Why a wait is refused anywhere but in the PHP of the screens. */
+    public const WAIT_NOT_MAIN = 'Only the PHP that runs the screens can wait for async tasks. A job, an async task or a web view inside a screen cannot, so leave out wait() there and let finished() take the results.';
+
+    /**
+     * Why a wait is refused on the fake bridge of a test. No task runs there,
+     * so nothing would come, while AsyncTask::fake() runs the work inline.
+     */
+    public const WAIT_FAKE_BRIDGE = 'No async task runs on the fake bridge of a test, so wait() has nothing to wait for. Call AsyncTask::fake() in the test, and the tasks run inline.';
+
+    /**
+     * Why a wait is refused in the PHP of the screens when no screen runs. A
+     * wait needs one, as the outcomes reach the group through the screen.
+     */
+    public const WAIT_NO_SCREEN = 'Only a native screen can wait for async tasks. No screen is running here, so leave out wait() and let finished() take the results.';
+
+    /** Why this PHP may not wait for async tasks, or null if it may. */
+    public static function waitRefusal(): ?string
+    {
+        if (! Lane::isMain()) {
+            return self::WAIT_NOT_MAIN;
+        }
+
+        if (FakeBridge::current()?->answersWaits === false) {
+            return self::WAIT_FAKE_BRIDGE;
+        }
+
+        return NativeComponent::activeRouter() === null ? self::WAIT_NO_SCREEN : null;
+    }
+
+    /**
+     * Read the events of the screens until each of these tasks has
+     * its outcome or one has failed, and answer the outcomes by
+     * task id, in the order in which they came. A failure is
+     * the AsyncTaskException that its failed() would get.
+     *
+     * The callbacks of the app do not run here. Whoever waits
+     * runs them with what came back, and an outcome handed
+     * over here never reaches them any other way later.
+     *
+     * An event that is not one of these outcomes is set aside, and goes back to
+     * the router in the order it came, for the loop to take next. A shutdown
+     * or a hot reload stops the wait at once, and is set aside with them.
+     *
+     * The deadline is a second past the one that each task has, as the
+     * watchdog of a task fails it first. Past it, each task that is
+     * left has failed with the timeout. A timeout of 0 has none.
+     *
+     * @param  list<string>  $ids  tasks this PHP started, which have no outcome yet
+     * @param  int  $timeout  the seconds each task may take, or 0 for no deadline
+     * @return array<string, mixed>
+     *
+     * @throws AsyncTaskException when a hot reload or a shutdown ends the wait
+     */
+    public static function wait(array $ids, int $timeout): array
+    {
+        $router = NativeComponent::activeRouter() ?? throw new AsyncTaskException((string) static::waitRefusal(), 'RuntimeException');
+        $until = $timeout > 0 ? microtime(true) + $timeout + self::WAIT_GRACE_MS / 1000 : null;
+        $waiting = array_fill_keys($ids, true);
+        $outcomes = [];
+        $aside = [];
+
+        try {
+            while ($waiting !== []) {
+                $remaining = $until === null ? -1 : max(0, (int) ceil(($until - microtime(true)) * 1000));
+                $event = $router->takeCarriedEvent() ?? nativephp_element_wait_event($remaining);
+
+                if ($event === null && $remaining === 0) {
+                    return $outcomes + array_fill_keys(
+                        array_keys($waiting),
+                        new AsyncTaskException(PendingAsyncTask::timeoutMessage($timeout), 'RuntimeException'),
+                    );
+                }
+
+                if ($event === null) {
+                    continue;
+                }
+
+                if (in_array($event['type'] ?? null, [NativeComponent::EVENT_HOT_RELOAD, NativeComponent::EVENT_SHUTDOWN], true)) {
+                    $router->holdStop($event);
+
+                    throw new AsyncTaskWaitStoppedException;
+                }
+
+                $outcome = static::outcomeClass((string) ($event['event'] ?? ''));
+                $id = $event['payload']['id'] ?? null;
+
+                if ($outcome === null || ! is_string($id) || ! isset($waiting[$id])) {
+                    $aside[] = $event;
+
+                    continue;
+                }
+
+                // The observers see each outcome, as in the loop.
+                TreeObservers::event($event, null);
+
+                AsyncTaskRegistry::takeGroupTask($id, isset($event['payload']['timedOut']));
+                unset($waiting[$id]);
+
+                if ($outcome === AsyncTaskFailed::class) {
+                    $outcomes[$id] = AsyncTaskException::fromPayload($event['payload']);
+
+                    break;
+                }
+
+                $outcomes[$id] = $event['payload']['result'] ?? null;
+            }
+
+            return $outcomes;
+        } finally {
+            $router->putBack(...$aside);
+        }
+    }
+
+    /**
+     * The class of the async task outcome that this event name
+     * stands for, or null for any other event. The loop and
+     * a wait() both read it with this, so the two agree.
+     *
+     * @return class-string<AsyncTaskFinished|AsyncTaskFailed>|null
+     */
+    public static function outcomeClass(string $eventName): ?string
+    {
+        $class = str_starts_with($eventName, 'native:') ? substr($eventName, 7) : $eventName;
+
+        return $class === AsyncTaskFinished::class || $class === AsyncTaskFailed::class ? $class : null;
     }
 
     /**
