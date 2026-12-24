@@ -561,3 +561,52 @@ it('compiles and renders a web view with components exactly as plain Blade does'
         </main>
         HTML);
 });
+
+// ── Node ids ─────────────────────────────────────────
+
+/** Node ids by text, for the text nodes of a tree. */
+function slotTextIds(array $node): array
+{
+    $ids = $node['type'] === 'text' ? [$node['props']['text'] => $node['id']] : [];
+
+    foreach ($node['children'] ?? [] as $child) {
+        $ids += slotTextIds($child);
+    }
+
+    return $ids;
+}
+
+it('keeps the ids after a slot when the slot emits more or fewer elements', function () {
+    $ids = fn (bool $extra) => slotTextIds(renderEdgeTree(<<<'BLADE'
+        <native:column>
+            <x-box.between>
+                @if($extra)<native:text>Extra</native:text>@endif
+                <native:text>Middle</native:text>
+            </x-box.between>
+            <native:text>Sibling</native:text>
+        </native:column>
+        BLADE, ['extra' => $extra]));
+
+    $with = $ids(true);
+    $without = $ids(false);
+
+    expect(array_keys($with))->toBe(['Before', 'Extra', 'Middle', 'After', 'Sibling'])
+        ->and(array_unique($with))->toHaveCount(5)
+        ->and($without)->toBe(array_diff_key($with, ['Extra' => 0]));
+});
+
+it('places a slot in the loop iteration and branch of the component around it', function () {
+    $tree = renderEdgeTree(<<<'BLADE'
+        <native:column>
+            @foreach(['A', 'B'] as $name)
+                @if($name !== 'C')
+                    <x-box.last><native:text>{{ $name }}</native:text></x-box.last>
+                @endif
+            @endforeach
+            <native:text>End</native:text>
+        </native:column>
+        BLADE);
+
+    expect(slotShape($tree))->toBe(['column' => ['text:Header', 'text:A', 'text:Header', 'text:B', 'text:End']])
+        ->and(slotTextIds($tree))->toHaveCount(4);
+});

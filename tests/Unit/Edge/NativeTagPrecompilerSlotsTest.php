@@ -84,17 +84,22 @@ it('does not start a capture for a slot given as a string', function () use ($ma
     expect(($this->precompiler)($input))->toBe($marker.$input);
 });
 
-it('places pending slots before anything that opens a new buffer', function (string $directive) use ($collector, $marker) {
-    expect(($this->precompiler)($directive))->toBe($marker."<?php {$collector}::flushSlots(); ?>".$directive);
+it('places pending slots before anything that opens a new buffer', function (string $directive, bool $block) use ($collector, $marker) {
+    // An include is one block among its siblings too (compileBlocks()).
+    $expected = $block
+        ? "<?php {$collector}::openBlock(); ?>".$directive."<?php {$collector}::closeBlock(); ?>"
+        : $directive;
+
+    expect(($this->precompiler)($directive))->toBe($marker."<?php {$collector}::flushSlots(); ?>".$expected);
 })->with([
-    "@include('partial')",
-    "@includeWhen(\$show, 'partial')",
-    "@each('partial', \$items, 'item')",
-    "@component('components.card')",
+    ["@include('partial')", true],
+    ["@includeWhen(\$show, 'partial')", true],
+    ["@each('partial', \$items, 'item')", true],
+    ["@component('components.card')", false],
 ]);
 
-it('leaves lookalike directives alone', function (string $input) use ($marker) {
-    expect(($this->precompiler)($input))->toBe($marker.$input);
+it('leaves lookalike directives alone', function (string $input) {
+    expect(($this->precompiler)($input))->not->toContain('flushSlots');
 })->with([
     'escaped' => "@@include('partial')",
     'foreach' => '@foreach ($items as $item)',

@@ -12,14 +12,16 @@ use Illuminate\Support\Facades\Process;
  * app on the whole machine hot reload at a time. Instead each target gets a
  * free port when its app is launched (simulator) or watched (device), and the
  * port is recorded against the target so `native:watch` reloads the right app.
+ *
+ * On a physical device the apps compete for the device's own ports too, so
+ * there each app also listens on a port worked out from its app ID.
  */
 trait ManagesIosHotReloadPort
 {
     /**
      * Where the app listens when it hasn't been given a port: an app launched
      * outside `native:run`, one whose Xcode project predates per-target ports,
-     * and every app on a physical device, where iproxy maps a free Mac port
-     * onto this one.
+     * and every app on a physical device while it isn't in the background.
      */
     protected const IOS_DEFAULT_HOT_RELOAD_PORT = 9999;
 
@@ -72,6 +74,18 @@ trait ManagesIosHotReloadPort
         }
 
         file_put_contents($path, (string) $port);
+    }
+
+    /**
+     * The port an app has to itself on a physical device: 20000 to 39999,
+     * picked by a hash of its app ID. A port every app shares goes to whichever
+     * app opened it first, and iOS keeps it open for that app while the app is
+     * suspended in the background. Must match `HotReloadServer.ownPort(for:)`
+     * in resources/xcode/NativePHP/HotReloadServer.swift.
+     */
+    protected function iosAppHotReloadPort(string $appId): int
+    {
+        return 20000 + (int) hexdec(hash('fnv1a32', $appId)) % 20000;
     }
 
     /**

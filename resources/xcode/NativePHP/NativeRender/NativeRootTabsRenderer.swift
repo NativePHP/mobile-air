@@ -77,14 +77,20 @@ struct NativeRootTabsRenderer: View {
         let tabs = node.children.filter { $0.type == "bottom_nav_item" }
         let accessory = node.children.first { $0.type == "tab_accessory" }
         let currentUri = node.props.getString("current_uri", default: "")
-        // Determine which tab "owns" the current URI via longest URL
+        let tabHighlight = node.props.getString("tab_highlight", default: "")
+        let highlightedIdx: Int? = tabHighlight.isEmpty
+            ? nil
+            : tabs.firstIndex { $0.props.getString("id", default: "") == tabHighlight }
+        // Determine which tab "owns" the current URI via an explicit
+        // `TabBarOptions::highlight()` override first, then longest URL
         // prefix match against tab URLs. This is what lets a pushed
         // sub-route (e.g. `/syncup-native/chat/123` under a
         // `/syncup-native` Chats tab) render INSIDE the Chats tab's
         // NavigationStack rather than full-screen-replacing the layout.
         // Falls back to `BottomNavItem.active` (TabBar::highlight set
         // the same way) so non-prefix tab layouts still pick correctly.
-        let owningIdx = owningTabIndex(for: currentUri, tabs: tabs)
+        let owningIdx = highlightedIdx
+            ?? owningTabIndex(for: currentUri, tabs: tabs)
             ?? (tabs.firstIndex { $0.props.getBool("active") } ?? 0)
         let owningId = owningIdx < tabs.count
             ? tabs[owningIdx].props.getString("id", default: "")
@@ -147,7 +153,19 @@ struct NativeRootTabsRenderer: View {
         let hasTitleView = node.children.contains { $0.type == "top_bar_title" }
         // a bar carrying only actions must still render.
         let hasNavActions = node.children.contains { $0.type == "top_bar_action" }
-        let hasNavBar = navBack || !navTitleText.isEmpty || hasTitleView || hasNavActions
+        // A screen pushed inside a tab always keeps the tab's NavigationStack,
+        // whatever its title: the stack is what pushes it and gives it a
+        // back button. Without this, a pushed screen whose first frame has an
+        // empty title (still loading its name) tore the stack down to the
+        // bare tab root, the bar disappeared and the content jumped up, and
+        // the push only happened once a frame arrived with a title.
+        let isPushedLevel: Bool = {
+            guard !currentUri.isEmpty, owningIdx < tabs.count else { return false }
+            let owningRootUri = tabs[owningIdx].props.getString("url", default: "")
+            return tabBag.coordinator(forIdx: owningIdx, rootUri: owningRootUri)
+                .isPushedLevel(uri: currentUri, depth: node.props.getInt("stack_depth", default: 0))
+        }()
+        let hasNavBar = navBack || isPushedLevel || !navTitleText.isEmpty || hasTitleView || hasNavActions
 
         // Search-tab plumbing for iOS 26's `Tab(role: .search)` floating
         // Liquid Glass capsule. `SearchTabContainer` owns the query state
@@ -243,6 +261,7 @@ struct NativeRootTabsRenderer: View {
         let hidesCustomPresentation = nativeTabPresentationIsHidden(
             explicitlyHidden: node.props.getBool("hide_tab_bar"),
             hasPushedDestination: isRegularTabSelected && customPresentationHiddenForPush
+                && tabBarHidesOnPush(node) && !node.props.getBool("show_tab_bar")
         )
         let presentationContext = presentationConfiguration.map { configuration in
             return NativeTabPresentationContext(
@@ -260,6 +279,19 @@ struct NativeRootTabsRenderer: View {
                     guard let entry = descriptorEntries.first(where: { $0.descriptor.id == identifier }) else { return }
                     requestTabActivation(at: entry.index, tabs: tabs, owningId: owningId)
                 }
+            )
+        }
+
+        // Tab refs in the order the bar shows them (regular tabs, then the
+        // search tab when it is shown), for TabBarItemIdentifierProbe.
+        let barItems: [TabBarItemIdentifierProbe.Item] = (
+            regularTabEntries.map(\.tab)
+                + (shouldShowSearchTab ? searchTabIdx.map { [tabs[$0]] } ?? [] : [])
+        ).map {
+            .init(
+                title: $0.props.getString("label", default: ""),
+                ref: tabRef($0),
+                badgeArgb: $0.props.getColor("badge_color", default: 0)
             )
         }
 
@@ -322,9 +354,16 @@ struct NativeRootTabsRenderer: View {
                     .modifier(SystemTabBarSuppressionModifier(
                         suppressed: customPresenter != nil
                     ))
+                    .background(TabBarItemIdentifierProbe(items: barItems, selection: selection))
 
                 }
                 .badge(badgeFor(tab))
+                // PHP `ref` → the tab button's accessibility identifier.
+                // SwiftUI copies this onto the UITab once an accessibility
+                // client is running (without it, it writes the icon name
+                // there), which can be too late for a test that reads the
+                // bar at launch; TabBarItemIdentifierProbe covers that.
+                .accessibilityIdentifier(tabRef(tab), isEnabled: !tabRef(tab).isEmpty)
             }
 
             // Conditional search tab — Apple's "if inside TabView" pattern.
@@ -350,6 +389,7 @@ struct NativeRootTabsRenderer: View {
                     ))
                 }
                 .badge(badgeFor(searchTab))
+                .accessibilityIdentifier(tabRef(searchTab), isEnabled: !tabRef(searchTab).isEmpty)
             }
         }
         .tint(activeColor)
@@ -359,6 +399,9 @@ struct NativeRootTabsRenderer: View {
         ))
         .preferredColorScheme(isDark ? .dark : nil)
         .modifier(TabBarLabelVisibilityModifier(mode: labelVisibility, fontName: chromeFontName))
+        .modifier(TabBarMinimizeModifier(
+            onScrollDown: node.props.getBool("minimize_on_scroll")
+        ))
         .modifier(TabBarAccessoryModifier(accessory: customPresenter == nil ? accessory : nil))
         .modifier(SearchTabActivationModifier())
         .modifier(CustomTabPresentationModifier(
@@ -502,6 +545,11 @@ struct NativeRootTabsRenderer: View {
         return bestIdx
     }
 
+    /// The tab item's PHP `ref` (`Tab::ref()` / `ref="…"`), or "".
+    private func tabRef(_ tab: NativeUINode) -> String {
+        tab.props.getString("ref", default: "")
+    }
+
     /// On the new `Tab(value:role:)` API, `.badge` accepts a `Text?` — nil
     /// means "no badge". Passing an empty string would render an empty
     /// red presence bubble (the iOS 18+ behavior), so explicit-text vs.
@@ -614,6 +662,10 @@ private struct PerTabContent: View {
         // request hiding — useful for tab-root screens that want the bar
         // hidden anyway, which path-depth alone can't express.
         let forceHideTabBar = root.props.getBool("hide_tab_bar")
+        // Bar-level `TabBar::hideOnPush(false)` and per-screen
+        // `tabBarOptions()->hidden(false)` keep the bar on pushed levels.
+        let hidesOnPush = tabBarHidesOnPush(root)
+        let forceShowTabBar = root.props.getBool("show_tab_bar")
         // Per-screen nav-bar opt-out (PHP-side `$hidesNavBar` /
         // `navigationOptions()->hidden()`). Hides the toolbar for this
         // destination only — the NavigationStack survives so push / pop
@@ -723,7 +775,12 @@ private struct PerTabContent: View {
             // bottom-bar modifier below) pins to the correct edge.
             // Inverting the order leaves the bar latched to where the
             // tab bar *used to be* — visually mid-screen.
-            .modifier(HideTabBarOnPushModifier(isRoot: isRoot, forceHide: forceHideTabBar))
+            .modifier(HideTabBarOnPushModifier(
+                isRoot: isRoot,
+                forceHide: forceHideTabBar,
+                hidesOnPush: hidesOnPush,
+                forceShow: forceShowTabBar
+            ))
             .modifier(BottomBarInsetModifier(bottomBar: bottomBar))
             // Outside the bottom bar, so a root-level bar's own edge blur
             // wins for its region. Only where the tab bar shows. Soft draws
@@ -1087,13 +1144,19 @@ private struct BottomBarInsetModifier: ViewModifier {
 ///     chrome sentinel as `hide_tab_bar`. Lets the dev override the
 ///     default for cases where path-depth alone doesn't capture intent.
 ///
-/// Bar hides if EITHER is true.
+/// Bar hides if EITHER is true. The push signal only counts when the bar
+/// hides on push (`hidesOnPush`, from `TabBar::hideOnPush()`, default true
+/// on iOS) and the screen didn't ask to keep it (`forceShow`, from
+/// `tabBarOptions()->hidden(false)`).
 private struct HideTabBarOnPushModifier: ViewModifier {
     let isRoot: Bool
     let forceHide: Bool
+    var hidesOnPush: Bool = true
+    var forceShow: Bool = false
 
     func body(content: Content) -> some View {
-        if isRoot && !forceHide {
+        let hiddenForPush = !isRoot && hidesOnPush && !forceShow
+        if !hiddenForPush && !forceHide {
             content
         } else {
             content
@@ -1148,6 +1211,12 @@ private struct ExplicitBarBackgroundModifier: ViewModifier {
             content
         }
     }
+}
+
+/// `TabBar::hideOnPush()` from the chrome sentinel. Unset keeps the iOS
+/// default of hiding the bar on pushed levels.
+private func tabBarHidesOnPush(_ node: NativeUINode) -> Bool {
+    node.props.has("hide_on_push") ? node.props.getBool("hide_on_push") : true
 }
 
 /// Applies `UITabBarAppearance` tweaks based on the
@@ -1233,6 +1302,27 @@ private struct TabBarLabelVisibilityModifier: ViewModifier {
     }
 }
 
+/// `TabBar::minimizeOnScroll()` / `minimize-on-scroll`: on iOS 26+ the
+/// Liquid Glass bar shrinks to its selected tab while the content scrolls
+/// down. Unset leaves the system default. Older iOS has no such bar, so
+/// the prop is ignored there. The `#if` keeps the symbol out of pre-Xcode-26
+/// builds, as for the other iOS 26 modifiers in this file.
+private struct TabBarMinimizeModifier: ViewModifier {
+    let onScrollDown: Bool
+
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), onScrollDown {
+            content.tabBarMinimizeBehavior(.onScrollDown)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 /// The `#if` keeps `.tabViewBottomAccessory` out of the compilation entirely
 /// on pre-Xcode-26 toolchains, whose SDK has no such symbol — see
 /// `LiquidGlassAvailability.swift`. This is the call site that broke the
@@ -1304,6 +1394,143 @@ private struct CustomTabPresentationModifier: ViewModifier {
                 }
         } else {
             content
+        }
+    }
+}
+
+/// Sets each PHP tab `ref` (`Tab::ref()` / `ref="…"`) as the accessibility
+/// identifier of its tab bar button, so XCUITest finds
+/// `app.tabBars.buttons["tab-home"]`.
+///
+/// `TabContent.accessibilityIdentifier` on each Tab is only half the job
+/// (seen on iOS 27): SwiftUI copies it onto the UIKit `UITab` only once an
+/// accessibility client is running, so a test reading the bar right after
+/// launch often finds no identifiers. This sets them itself, through the
+/// UITabBarController behind the TabView, using only public API:
+///
+/// - It names each `UITab` and `UITabBarItem` by position (the order the Tabs
+///   are declared in). The tab buttons' accessibility reads these, so
+///   XCUITest, which turns accessibility on before launch, sees them at once.
+/// - On iOS 27, a client that attaches to an app that is already running
+///   (such as `axe describe-ui`) doesn't see the UITab's identifier on its
+///   first query, only on later ones. So it also names the button views:
+///   each `UIControl` in the tab bar, matched by the text of the `UILabel`
+///   inside it, else by position. If a later iOS builds the buttons some
+///   other way, this part finds nothing and only that first query misses.
+///
+/// It also sets each tab's `badge_color` (`Tab::badge($text, $color)` /
+/// `badge-color="…"`) as its `UITabBarItem.badgeColor`. SwiftUI's `.badge`
+/// takes no colour, and a `UITabBarAppearance` would push the iOS 26 glass
+/// bar onto the legacy opaque path (see `TabBarLabelVisibilityModifier`).
+///
+/// It lives in the tab content because only that is inside the controller's
+/// hierarchy. The selected tab is always loaded and it names every item, so
+/// unvisited tabs are named too. It does nothing when no tab has a ref or a
+/// badge colour.
+private struct TabBarItemIdentifierProbe: UIViewRepresentable {
+    struct Item: Equatable {
+        let title: String
+        let ref: String
+        /// ARGB from `badge_color`; 0 keeps the system red.
+        var badgeArgb: Int = 0
+    }
+
+    let items: [Item]
+    /// Not read; it makes a tab switch reach `updateUIView`, so the names
+    /// are put back if the bar rewrote them during the switch.
+    let selection: String
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.items = items
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.items = items
+        view.apply()
+    }
+
+    final class ProbeView: UIView {
+        var items: [Item] = []
+        /// Set once a badge colour has been applied, so dropping the last
+        /// one puts the bar back to the system red.
+        private var coloredBadges = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            let hasRefs = items.contains(where: { !$0.ref.isEmpty })
+            let colorsBadges = coloredBadges || items.contains(where: { $0.badgeArgb != 0 })
+            guard window != nil, hasRefs || colorsBadges else { return }
+            // Defer a turn so the controller has its tabs on first attach.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let controller = self.tabBarController() else { return }
+                let barItems = controller.tabBar.items ?? []
+                if hasRefs {
+                    for (index, tab) in controller.tabs.enumerated() where index < self.items.count {
+                        tab.accessibilityIdentifier = self.identifier(at: index)
+                    }
+                    for (index, item) in barItems.enumerated() where index < self.items.count {
+                        item.accessibilityIdentifier = self.identifier(at: index)
+                    }
+                    self.nameTabButtons(in: controller.tabBar)
+                }
+                if colorsBadges {
+                    for (index, item) in barItems.enumerated() where index < self.items.count {
+                        let argb = self.items[index].badgeArgb
+                        item.badgeColor = argb != 0 ? UIColor(argb: argb) : nil
+                    }
+                    self.coloredBadges = self.items.contains(where: { $0.badgeArgb != 0 })
+                }
+            }
+        }
+
+        private func identifier(at index: Int) -> String? {
+            items[index].ref.isEmpty ? nil : items[index].ref
+        }
+
+        /// The tab buttons are the only controls in the bar. A glass bar has
+        /// several sets of them side by side in separate containers (the
+        /// selected-tab layer, the plain layer, the separate search button),
+        /// so each container's controls are matched on their own.
+        private func nameTabButtons(in view: UIView) {
+            let buttons = view.subviews
+                .compactMap { $0 as? UIControl }
+                .sorted { $0.frame.minX < $1.frame.minX }
+            for (index, button) in buttons.enumerated() {
+                let title = firstLabelText(in: button)
+                if let title, !title.isEmpty, let match = items.first(where: { $0.title == title }) {
+                    button.accessibilityIdentifier = match.ref.isEmpty ? nil : match.ref
+                } else if buttons.count == items.count {
+                    button.accessibilityIdentifier = identifier(at: index)
+                }
+            }
+            for sub in view.subviews where !(sub is UIControl) { nameTabButtons(in: sub) }
+        }
+
+        private func firstLabelText(in view: UIView) -> String? {
+            if let label = view as? UILabel { return label.text }
+            for sub in view.subviews {
+                if let text = firstLabelText(in: sub) { return text }
+            }
+            return nil
+        }
+
+        private func tabBarController() -> UITabBarController? {
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let controller = current as? UIViewController, let tabs = controller.tabBarController {
+                    return tabs
+                }
+                responder = current.next
+            }
+            return nil
         }
     }
 }

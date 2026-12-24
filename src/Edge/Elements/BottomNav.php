@@ -30,12 +30,15 @@ class BottomNav extends Element
         // keys the builder path (TabBar::toElement) already sends.
         foreach ([
             'label-visibility' => 'labelVisibility',
+            'label-max-lines' => 'labelMaxLines',
+            'label-min-scale' => 'labelMinScale',
             'active-color' => 'activeColor',
             'background-color' => 'backgroundColor',
             'text-color' => 'textColor',
             'font-name' => 'fontName',
             'minimize-on-scroll' => 'minimizeOnScroll',
             'edge-blur' => 'edgeBlur',
+            'hide-on-push' => 'hideOnPush',
             'tab-presentation-id' => 'tabPresentationId',
             'tab-presentation-configuration' => 'tabPresentationConfiguration',
         ] as $kebab => $camel) {
@@ -50,6 +53,14 @@ class BottomNav extends Element
 
         if (isset($attrs['labelVisibility'])) {
             $this->props['label_visibility'] = $attrs['labelVisibility'];
+        }
+
+        if (isset($attrs['labelMaxLines'])) {
+            $this->props['label_max_lines'] = (int) $attrs['labelMaxLines'];
+        }
+
+        if (isset($attrs['labelMinScale'])) {
+            $this->props['label_min_scale'] = (float) $attrs['labelMinScale'];
         }
 
         if (isset($attrs['activeColor'])) {
@@ -77,6 +88,11 @@ class BottomNav extends Element
         $edgeBlur = BottomBar::edgeBlurStyle($attrs['edgeBlur'] ?? null);
         if ($edgeBlur !== null) {
             $this->props['edge_blur'] = $edgeBlur;
+        }
+
+        // Unset means the renderers' default (see TabBar::hideOnPush()).
+        if (isset($attrs['hideOnPush'])) {
+            $this->props['hide_on_push'] = filter_var($attrs['hideOnPush'], FILTER_VALIDATE_BOOLEAN);
         }
 
         if (isset($attrs['tabPresentationId'])) {

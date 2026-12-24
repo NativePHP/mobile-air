@@ -71,11 +71,17 @@ class TabBar
 
     private ?string $labelVisibility = null;
 
+    private ?int $labelMaxLines = null;
+
+    private ?float $labelMinScale = null;
+
     private bool $dark = false;
 
     private bool $minimizeOnScroll = false;
 
     private ?string $edgeBlur = null;
+
+    private bool $hideOnPush = true;
 
     private ?string $presentationIdentifier = null;
 
@@ -118,12 +124,15 @@ class TabBar
 
         $bar->dark = (bool) ($props['dark'] ?? false);
         $bar->labelVisibility = $props['label_visibility'] ?? null;
+        $bar->labelMaxLines = $props['label_max_lines'] ?? null;
+        $bar->labelMinScale = $props['label_min_scale'] ?? null;
         $bar->activeColor = $props['active_color'] ?? null;
         $bar->backgroundColor = $props['background_color'] ?? null;
         $bar->textColor = $props['text_color'] ?? null;
         $bar->font = $props['font_name'] ?? null;
         $bar->minimizeOnScroll = (bool) ($props['minimize_on_scroll'] ?? false);
         $bar->edgeBlur = $props['edge_blur'] ?? null;
+        $bar->hideOnPush = (bool) ($props['hide_on_push'] ?? true);
         $bar->presentationIdentifier = $props['tab_presentation_id'] ?? null;
         $bar->presentationConfiguration = $props['tab_presentation_configuration'] ?? null;
         // Null when the blade wrote no `hidden`, so the route decides.
@@ -226,6 +235,28 @@ class TabBar
         return $this;
     }
 
+    /**
+     * Android only. The most lines a label may wrap onto, between words: 1 by default.
+     */
+    public function labelMaxLines(int $lines): self
+    {
+        $this->labelMaxLines = max(1, $lines);
+
+        return $this;
+    }
+
+    /**
+     * Android only. How far labels may shrink together to fit before they're
+     * cut off, as a share of their size: 0.3 by default, and 1 never shrinks.
+     * Android never shrinks them below 0.1.
+     */
+    public function labelMinScale(float $scale): self
+    {
+        $this->labelMinScale = max(0.0, min(1.0, $scale));
+
+        return $this;
+    }
+
     public function dark(bool $dark = true): self
     {
         $this->dark = $dark;
@@ -255,19 +286,16 @@ class TabBar
      * {@see isHidden()} for how they combine.
      *
      * The framework calls this for every bar it draws, the layout's and an
-     * inline `<native:bottom-nav>` alike.
+     * inline `<native:bottom-nav>` alike. It passes the options it already
+     * has, with any setTabBar() state in them for a layout's bar.
      */
-    public function forScreen(NativeComponent $screen): self
+    public function forScreen(NativeComponent $screen, ?TabBarOptions $options = null): self
     {
-        // tabBarOptions()->hidden() decides either way. `$hidesTabBar`
-        // (read through shouldHideTabBar()) can only hide, because false
-        // is also what it says when nobody touched it.
-        $options = $screen->tabBarOptions();
-        $this->hiddenByScreen = match (true) {
-            $options?->hidden !== null => $options->hidden,
-            $screen->shouldHideTabBar() => true,
-            default => null,
-        };
+        if (func_num_args() < 2) {
+            $options = $screen->tabBarOptions();
+        }
+
+        $this->hiddenByScreen = $screen->hidesTabBarWith($options);
         $this->onChildRoute = $screen->isChildScreen();
 
         return $this;
@@ -279,10 +307,22 @@ class TabBar
      * this becomes the sentinel's `hide_tab_bar` (the TabView stays, so tab
      * switching keeps working). On the hand-built path the bar is simply
      * not drawn.
+     *
+     * A child screen is a pushed screen, so `hideOnPush(false)` turns the
+     * route default off too.
      */
     public function isHidden(): bool
     {
-        return $this->hiddenByScreen ?? $this->hidden ?? $this->onChildRoute;
+        return $this->hiddenByScreen ?? $this->hidden ?? ($this->onChildRoute && $this->hideOnPush);
+    }
+
+    /**
+     * Whether the screen or the bar said to keep the bar on purpose. The
+     * renderers hide it on every pushed screen unless they are told this.
+     */
+    private function isKept(): bool
+    {
+        return ($this->hiddenByScreen ?? $this->hidden) === false;
     }
 
     /**
@@ -309,6 +349,25 @@ class TabBar
     {
         $this->edgeBlur = BottomBar::edgeBlurStyle($style)
             ?? throw new InvalidArgumentException('A tab bar\'s edge blur is "soft", "hard" or "none".');
+
+        return $this;
+    }
+
+    /**
+     * Whether the bar hides on screens pushed inside a tab (a detail screen
+     * opened from a tab's root). By default the bar hides on pushed screens
+     * on both iOS and Android, and only false is sent to the renderers:
+     *
+     *   TabBar::make()->hideOnPush(false)   // keep the bar on pushed screens
+     *   TabBar::make()->hideOnPush()        // hide it on pushed screens
+     *
+     * Inline: `<native:bottom-nav :hide-on-push="false">`. A single screen
+     * can still override this with `tabBarOptions()->hidden()` (hide) or
+     * `->hidden(false)` (keep).
+     */
+    public function hideOnPush(bool $hide = true): self
+    {
+        $this->hideOnPush = $hide;
 
         return $this;
     }
@@ -377,25 +436,55 @@ class TabBar
      *
      * The owner is picked in this order:
      *
-     *  1. An inline `<native:bottom-nav-item>` the blade marked `active`.
+     *  1. The tab with the id `$tabId`, from the screen's
+     *     `tabBarOptions()->highlight()`. An id no tab has is ignored.
+     *  2. An inline `<native:bottom-nav-item>` the blade marked `active`.
      *     The dev decided, so nothing below runs.
-     *  2. The tab whose URL is exactly `$currentUrl`.
-     *  3. The tab for the nearest ancestor route. `$ancestorRoutes` is the
+     *  3. The tab whose URL is exactly `$currentUrl`.
+     *  4. The tab for the nearest ancestor route. `$ancestorRoutes` is the
      *     screen's chain of parent route patterns, nearest first, as
      *     declared with `Route::native(...)->children(...)`. This is what
      *     lets `/notifications` highlight a Home tab at `/` when its
      *     route is a child of `/`: no URL prefix could tell you that.
-     *  4. The tab whose URL is the longest prefix of `$currentUrl` (the
+     *  5. The tab whose URL is the longest prefix of `$currentUrl` (the
      *     next character must be `/`), so `/chats/123` still falls under
      *     a `/chats` tab without any `children()` call.
      *
      * @param  list<string>  $ancestorRoutes
      */
-    public function highlight(string $currentUrl, array $ancestorRoutes = []): self
+    public function highlight(?string $currentUrl, ?string $tabId = null, array $ancestorRoutes = []): self
     {
-        // Respect an explicit choice: when this bar was reconstructed from
-        // an inline `<native:bottom-nav>` and the blade already marks a tab
-        // `active`, the dev decided — don't second-guess with URL matching.
+        if ($tabId !== null && $tabId !== '') {
+            $matched = null;
+            foreach ([...$this->tabs, ...$this->prebuiltTabElements] as $tab) {
+                if ($matched === null && $tab->getId() === $tabId) {
+                    $matched = $tab;
+                }
+            }
+            if ($matched !== null) {
+                foreach ([...$this->tabs, ...$this->prebuiltTabElements] as $tab) {
+                    $tab->setActive($tab === $matched);
+                }
+
+                return $this;
+            }
+        }
+
+        if ($currentUrl === null || $currentUrl === '') {
+            return $this;
+        }
+
+        // Respect an explicit choice: a builder tab marked `->active()`, or
+        // an inline `<native:bottom-nav>` item the blade marks `active` —
+        // the dev decided, so don't second-guess with URL matching.
+        $explicit = array_filter($this->tabs, fn (Tab $tab) => $tab->isExplicitlyActive());
+        if ($explicit !== []) {
+            foreach ($this->tabs as $tab) {
+                $tab->setActive($tab->isExplicitlyActive());
+            }
+
+            return $this;
+        }
         foreach ($this->prebuiltTabElements as $item) {
             if ($item->isActive()) {
                 return $this;
@@ -512,10 +601,56 @@ class TabBar
     }
 
     /**
+     * Apply imperative state from a screen's $this->setTabBar([...]) call.
+     * Keys mirror the builder methods; a null value is ignored. The
+     * per-screen keys `hidden` and `highlight` are folded into the
+     * screen's TabBarOptions by NativeComponent instead.
+     */
+    public function mergeState(array $state): self
+    {
+        if (isset($state['activeColor'])) {
+            $this->activeColor = $state['activeColor'];
+        }
+        if (isset($state['backgroundColor'])) {
+            $this->backgroundColor = $state['backgroundColor'];
+        }
+        if (isset($state['textColor'])) {
+            $this->textColor = $state['textColor'];
+        }
+        if (isset($state['font'])) {
+            $this->font = $state['font'];
+        }
+        if (isset($state['labelVisibility'])) {
+            $this->labelVisibility = $state['labelVisibility'];
+        }
+        if (isset($state['labelMaxLines'])) {
+            $this->labelMaxLines((int) $state['labelMaxLines']);
+        }
+        if (isset($state['labelMinScale'])) {
+            $this->labelMinScale((float) $state['labelMinScale']);
+        }
+        if (isset($state['dark'])) {
+            $this->dark = (bool) $state['dark'];
+        }
+        if (isset($state['minimizeOnScroll'])) {
+            $this->minimizeOnScroll = (bool) $state['minimizeOnScroll'];
+        }
+        if (isset($state['edgeBlur'])) {
+            $this->edgeBlur($state['edgeBlur']);
+        }
+        if (isset($state['hideOnPush'])) {
+            $this->hideOnPush = (bool) $state['hideOnPush'];
+        }
+
+        return $this;
+    }
+
+    /**
      * Serialize the bar's declarative config as an attrs dict suitable
      * for `NativeRootTabs::applyAttributes()` (camelCase keys: `dark`,
      * `activeColor`, `backgroundColor`, `textColor`, `labelVisibility`,
-     * and `hideTabBar` when {@see isHidden()}). Used by the native-chrome
+     * `hideTabBar` when {@see isHidden()}, `showTabBar` when kept on
+     * purpose). Used by the native-chrome
      * rollout path in `NativeComponent::wrapWithNativeChrome()`.
      */
     public function toRootProps(): array
@@ -526,6 +661,12 @@ class TabBar
         }
         if ($this->labelVisibility !== null) {
             $attrs['labelVisibility'] = $this->labelVisibility;
+        }
+        if ($this->labelMaxLines !== null) {
+            $attrs['labelMaxLines'] = $this->labelMaxLines;
+        }
+        if ($this->labelMinScale !== null) {
+            $attrs['labelMinScale'] = $this->labelMinScale;
         }
         if ($this->activeColor !== null) {
             $attrs['activeColor'] = $this->activeColor;
@@ -545,12 +686,17 @@ class TabBar
         if ($this->edgeBlur !== null) {
             $attrs['edgeBlur'] = $this->edgeBlur;
         }
+        if (! $this->hideOnPush) {
+            $attrs['hideOnPush'] = false;
+        }
         if ($this->presentationIdentifier !== null) {
             $attrs['tabPresentationId'] = $this->presentationIdentifier;
             $attrs['tabPresentationConfiguration'] = $this->presentationConfiguration;
         }
         if ($this->isHidden()) {
             $attrs['hideTabBar'] = true;
+        } elseif ($this->isKept()) {
+            $attrs['showTabBar'] = true;
         }
 
         return $attrs;
@@ -591,6 +737,12 @@ class TabBar
         if ($this->labelVisibility !== null) {
             $attrs['labelVisibility'] = $this->labelVisibility;
         }
+        if ($this->labelMaxLines !== null) {
+            $attrs['labelMaxLines'] = $this->labelMaxLines;
+        }
+        if ($this->labelMinScale !== null) {
+            $attrs['labelMinScale'] = $this->labelMinScale;
+        }
         if ($this->activeColor !== null) {
             $attrs['activeColor'] = $this->activeColor;
         }
@@ -608,6 +760,9 @@ class TabBar
         }
         if ($this->edgeBlur !== null) {
             $attrs['edgeBlur'] = $this->edgeBlur;
+        }
+        if (! $this->hideOnPush) {
+            $attrs['hideOnPush'] = false;
         }
         if ($this->presentationIdentifier !== null) {
             $attrs['tabPresentationId'] = $this->presentationIdentifier;

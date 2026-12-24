@@ -6,6 +6,7 @@ use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Console\ServeCommand;
+use Illuminate\Queue\Events\JobQueued;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
@@ -31,6 +32,7 @@ use Native\Mobile\Commands\PluginMakeHookCommand;
 use Native\Mobile\Commands\PluginRegisterCommand;
 use Native\Mobile\Commands\PluginUninstallCommand;
 use Native\Mobile\Commands\PluginValidateCommand;
+use Native\Mobile\Commands\QueueIdleCommand;
 use Native\Mobile\Commands\ReleaseCommand;
 use Native\Mobile\Commands\RemoveNativeComponentCommand;
 use Native\Mobile\Commands\RunAsyncTaskCommand;
@@ -61,6 +63,7 @@ use Native\Mobile\Plugins\PluginRegistry;
 use Native\Mobile\Support\DeviceAppKey;
 use Native\Mobile\Support\Ios\PhpUrlGenerator;
 use Native\Mobile\Support\PathHelper;
+use Native\Mobile\Support\QueueWorkerSignal;
 use Spatie\LaravelPackageTools\Package;
 use Spatie\LaravelPackageTools\PackageServiceProvider;
 
@@ -87,6 +90,7 @@ class NativeServiceProvider extends PackageServiceProvider
                 InstallCommand::class,
                 RunCommand::class,
                 RunAsyncTaskCommand::class,
+                QueueIdleCommand::class,
                 OpenProjectCommand::class,
                 LaunchEmulatorCommand::class,
                 SimCommand::class,
@@ -207,6 +211,11 @@ class NativeServiceProvider extends PackageServiceProvider
             ThermalStateChanged::class,
             fn (ThermalStateChanged $e) => Device::rememberThermalState($e->state),
         );
+
+        // The device queue worker stays off until a job is pushed. This tells
+        // native to boot it, and leaves a marker so jobs still queued when the
+        // app closes are picked up at the next launch.
+        Event::listen(JobQueued::class, [QueueWorkerSignal::class, 'jobQueued']);
     }
 
     protected function registerCoreFacades(): void
@@ -532,9 +541,16 @@ class NativeServiceProvider extends PackageServiceProvider
                 \$__nativeErrorField = \$__nativeErrorArgs[0];
                 \$__nativeErrorColor = \$__nativeErrorArgs[1] ?? config('native-ui.theme.light.destructive', '#FF0000');
                 \$__nativeErrorDarkColor = isset(\$__nativeErrorArgs[1]) ? null : config('native-ui.theme.dark.destructive');
-                if (isset(\$errors) && is_array(\$errors) && !empty(\$errors[\$__nativeErrorField])) {
+                \$__nativeErrorMessage = match (true) {
+                    ! isset(\$errors) => null,
+                    is_array(\$errors) => \$errors[\$__nativeErrorField] ?? null,
+                    \$errors instanceof \\Illuminate\\Support\\ViewErrorBag,
+                    \$errors instanceof \\Illuminate\\Contracts\\Support\\MessageBag => \$errors->first(\$__nativeErrorField),
+                    default => null,
+                };
+                if (!empty(\$__nativeErrorMessage)) {
                     \\Native\\Mobile\\Edge\\NativeElementCollector::leaf('text', [
-                        'text' => \$errors[\$__nativeErrorField],
+                        'text' => \$__nativeErrorMessage,
                         'color' => \$__nativeErrorColor,
                         'dark' => ['color' => \$__nativeErrorDarkColor],
                         'fontSize' => 12,
@@ -867,6 +883,7 @@ class NativeServiceProvider extends PackageServiceProvider
             'rect' => Elements\Rect::class,
             'circle' => Elements\Circle::class,
             'line' => Elements\Line::class,
+            'path' => Elements\Path::class,
             'divider' => Elements\Divider::class,
         ];
 

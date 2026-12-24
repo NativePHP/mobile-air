@@ -50,6 +50,15 @@ it('points at the new text input names', function () {
     ($this->precompile)('<column><text-input placeholder="x" /></column>');
 })->throws(UnknownElementException::class, 'There is no text-input element any more.');
 
+it('points horizontal-divider at divider', function () {
+    ($this->precompile)('<column><horizontal-divider /></column>');
+})->throws(UnknownElementException::class, 'There is no horizontal-divider element any more. Use <native:divider>.');
+
+it('names mobile-ui for its newer element types', function (string $tag) {
+    ($this->precompile)("<column><{$tag} /></column>");
+})->with(['popover', 'emoji-picker', 'lazy-stack', 'sticky-header'])
+    ->throws(UnknownElementException::class, 'It comes from nativephp/mobile-ui.');
+
 it('tells you to prefix a bare child component', function () {
     ComponentRegistry::register('user-card-child', UserCardChild::class);
 

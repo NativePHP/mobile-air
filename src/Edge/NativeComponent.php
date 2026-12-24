@@ -720,37 +720,44 @@ abstract class NativeComponent
         $navBar?->forScreen($this);
 
         $tabBar = null;
+        $tabOptions = null;
         if ($inlineBottomNav !== null) {
-            $tabBar = TabBar::fromElement($inlineBottomNav)->forScreen($this);
+            $tabOptions = $this->tabBarOptions();
+            $tabBar = TabBar::fromElement($inlineBottomNav)->forScreen($this, $tabOptions);
             $tabBar->defaultFont($layout?->chromeFont());
             // Auto-highlight the tab owning this screen (its own URL, a
             // parent route's tab, or the longest URL prefix) — unless the
             // blade marked one `active` explicitly (highlight() respects
             // explicit choices on inline items).
             $currentUri = $this->nativeRouter?->currentUri();
-            if ($currentUri !== null) {
-                $tabBar->highlight($currentUri, $this->ancestorRoutes());
+            if ($currentUri !== null || $tabOptions?->highlight !== null) {
+                $tabBar->highlight($currentUri, $tabOptions?->highlight, $this->ancestorRoutes());
             }
         } elseif (! $hasCustomBottomNav && $layout !== null) {
-            // The bar takes its own defaults, and the screen's say about
-            // it, from the screen it is on (see TabBar::forScreen()).
-            $tabBar = $layout->tabBar($this)?->forScreen($this);
-            // Hiding is the bar's call (TabBar::isHidden(): the screen's
-            // $hidesTabBar / tabBarOptions(), then the bar's own value,
-            // then its route default). On the custom-Column path hiding
-            // is identical to the layout returning null — dropping the
-            // bar also hands the bottom safe-area edge back to the
-            // wrapper in buildChromeColumn(). The native-chrome path
-            // instead keeps the config and folds a `hide_tab_bar` prop
-            // onto the sentinel, so the TabView survives for tab
-            // switching.
-            if ($tabBar !== null && ! $usesNativeChrome && $tabBar->isHidden()) {
-                $tabBar = null;
+            $tabBar = $layout->tabBar($this);
+            if ($tabBar !== null) {
+                $tabOptions = $this->tabBarOptionsWithPendingState();
+                if (! empty($this->nativePendingTabBarState)) {
+                    $tabBar->mergeState($this->nativePendingTabBarState);
+                }
+                // The bar takes its own defaults, and the screen's say
+                // about it, from the screen it is on (see
+                // TabBar::forScreen()), and decides whether it hides. On
+                // the custom-Column path hiding is identical to the layout
+                // returning null — dropping the bar also hands the bottom
+                // safe-area edge back to the wrapper in buildChromeColumn().
+                // The native-chrome path instead keeps the config and folds
+                // a `hide_tab_bar` prop onto the sentinel, so the TabView
+                // survives for tab switching.
+                $tabBar->forScreen($this, $tabOptions);
+                if (! $usesNativeChrome && $tabBar->isHidden()) {
+                    $tabBar = null;
+                }
             }
             if ($tabBar !== null) {
                 $currentUri = $this->nativeRouter?->currentUri();
-                if ($currentUri !== null) {
-                    $tabBar->highlight($currentUri, $this->ancestorRoutes());
+                if ($currentUri !== null || $tabOptions?->highlight !== null) {
+                    $tabBar->highlight($currentUri, $tabOptions?->highlight, $this->ancestorRoutes());
                 }
                 $tabBar->defaultFont($layout->chromeFont());
             }
@@ -764,7 +771,7 @@ abstract class NativeComponent
                 // native iOS / Android renderers for those types take over
                 // and use NavigationStack / TabView / NavHost / Scaffold to
                 // render chrome system-natively.
-                $root = $this->wrapWithNativeChrome($content, $navBar, $tabBar, $layout);
+                $root = $this->wrapWithNativeChrome($content, $navBar, $tabBar, $layout, $tabOptions);
             } else {
                 $root = $this->buildChromeColumn($content, $navBar, $tabBar);
             }
@@ -1042,9 +1049,21 @@ abstract class NativeComponent
         ?NavBar $navBar,
         ?TabBar $tabBar,
         ?NativeLayout $layout,
+        ?TabBarOptions $tabOptions = null,
     ): Element {
         if ($tabBar !== null) {
             $root = NativeRootTabs::make();
+            // A caller with the older signature hasn't told the bar which
+            // screen it is on.
+            if (func_num_args() < 5) {
+                $tabOptions = $this->tabBarOptionsWithPendingState();
+                $tabBar->forScreen($this, $tabOptions);
+            }
+            // Whether the tab bar hides on this screen (`hideTabBar`) or was
+            // kept on purpose (`showTabBar`) comes with the bar's own props,
+            // see TabBar::isHidden(). Flat props, so the iOS / Android
+            // renderers don't need to re-derive visibility from URI matching
+            // or `nav_back`.
             $attrs = $tabBar->toRootProps();
 
             // Fold NavBar config in via nav-prefixed keys when both exist
@@ -1070,18 +1089,11 @@ abstract class NativeComponent
             // stack it finds its root and the screens above it in any frame.
             $attrs['stackUris'] = array_column($this->nativeRouter?->getStackEntries() ?? [], 'uri');
 
-            // Whether the tab bar hides on this screen comes with the
-            // bar's own props (`hideTabBar`, see TabBar::isHidden(): the
-            // screen's $hidesTabBar / tabBarOptions(), then the bar, then
-            // the route). A flat prop, so the iOS / Android renderers
-            // don't need to re-derive visibility from URI matching or
-            // `nav_back`.
             // Per-screen nav-bar opt-out, same shape as `hideTabBar` — the
             // renderers hide the toolbar for this destination only.
             if ($navBar !== null && $this->shouldHideNavBar()) {
                 $attrs['hideNavBar'] = true;
             }
-            $tabOptions = $this->tabBarOptions();
             if ($tabOptions !== null) {
                 if ($tabOptions->highlight !== null) {
                     $attrs['tabHighlight'] = $tabOptions->highlight;
@@ -1525,17 +1537,59 @@ abstract class NativeComponent
     /**
      * Resolved "should the tab bar be hidden on this screen?" — combines
      * the boolean shortcut and the builder. The builder wins on conflict
-     * (more explicit). Used by [wrapWithNativeChrome] to fold the
-     * `hide_tab_bar` prop onto the chrome sentinel.
+     * (more explicit). The bar's own value and its route default are not in
+     * here, see TabBar::isHidden().
      */
     public function shouldHideTabBar(): bool
     {
+        return $this->hidesTabBarWith($this->tabBarOptionsWithPendingState()) ?? false;
+    }
+
+    /**
+     * The screen's tabBarOptions() with the per-screen keys of any
+     * `$this->setTabBar([...])` state (`hidden`, `highlight`,
+     * `activeColor`, `backgroundColor`, `font`) laid over it, so
+     * imperative state wins on both chrome paths — the same precedence
+     * setNavBar() state has over navigationOptions(). The bar-level keys
+     * reach the layout's TabBar through TabBar::mergeState().
+     */
+    private function tabBarOptionsWithPendingState(): ?TabBarOptions
+    {
         $options = $this->tabBarOptions();
-        if ($options !== null && $options->hidden !== null) {
-            return $options->isHidden();
+        $state = array_filter(
+            array_intersect_key($this->nativePendingTabBarState, array_flip(['hidden', 'highlight', 'activeColor', 'backgroundColor', 'font'])),
+            fn ($value) => $value !== null,
+        );
+
+        if ($state === []) {
+            return $options;
         }
 
-        return $this->hidesTabBar;
+        // Copy, so a screen that hands back a cached instance isn't mutated.
+        $options = $options !== null ? clone $options : TabBarOptions::make();
+
+        if (isset($state['hidden'])) {
+            $options->hidden = (bool) $state['hidden'];
+        }
+        foreach (['highlight', 'activeColor', 'backgroundColor', 'font'] as $key) {
+            if (isset($state[$key])) {
+                $options->{$key} = (string) $state[$key];
+            }
+        }
+
+        return $options;
+    }
+
+    /**
+     * What this screen says about its tab bar, given its options: true to
+     * hide it, false to keep it, null for no say. `$hidesTabBar` can only
+     * hide, because false is also its value when nobody touched it.
+     *
+     * @internal Read by TabBar::forScreen().
+     */
+    public function hidesTabBarWith(?TabBarOptions $options): ?bool
+    {
+        return $options?->hidden ?? ($this->hidesTabBar ? true : null);
     }
 
     /**
@@ -1548,7 +1602,14 @@ abstract class NativeComponent
     }
 
     /**
-     * Imperative override: mutate the tabbar.
+     * Imperative override: mutate the layout's tab bar at any time during
+     * the runloop. The next render reads the merged result. Keys mirror
+     * the TabBar builder (`activeColor`, `backgroundColor`, `textColor`,
+     * `font`, `labelVisibility`, `labelMaxLines`, `labelMinScale`, `dark`,
+     * `minimizeOnScroll`, `edgeBlur`, `hideOnPush`) plus the per-screen
+     * `hidden` and `highlight` (a tab id) from TabBarOptions. It wins over
+     * tabBarOptions(), and applies to the layout's bar only, not to an
+     * inline `<native:bottom-nav>`.
      */
     public function setTabBar(array $options): void
     {
@@ -2356,6 +2417,20 @@ abstract class NativeComponent
             return;
         }
 
+        // A motion with a `finished` callback has ended (SharedValue).
+        if ($eventName === SharedValue::FINISHED_EVENT) {
+            $this->nativeEventUnheard = ! $this->runMotionFinished($payload);
+
+            return;
+        }
+
+        // Something a SharedValue's onChange() watches has changed.
+        if ($eventName === SharedValue::CHANGED_EVENT) {
+            $this->nativeEventUnheard = ! $this->runValueChanged($payload);
+
+            return;
+        }
+
         // A runloop extension may claim the event as its own plumbing (an
         // answer to a request it made while the loop blocked, say). A
         // claimed event reaches no listener, and the re-render at the top
@@ -2861,13 +2936,15 @@ abstract class NativeComponent
             return false;
         }
 
-        // Exact correlation by id (camera). If that misses — either no id came
-        // back (some native paths drop it across a lifecycle bounce, e.g. the
-        // gallery picker) or it didn't match — fall back to the single in-flight
-        // callback for this event class.
+        // Exact correlation by id (camera). Only when no id came back (some
+        // native paths drop it across a lifecycle bounce, e.g. the gallery
+        // picker) fall back to the single in-flight callback for this event
+        // class. An id that matches nothing belongs to an operation that
+        // registered no callback; handing it another operation's callback would
+        // run that callback with the wrong result and leave its own unanswered.
         $callback = ($id !== null) ? NativeCallbacks::resolve($id, $eventClass) : null;
 
-        if ($callback === null) {
+        if ($callback === null && blank($id)) {
             [$id, $callback] = NativeCallbacks::resolveByEvent($eventClass) ?? [null, null];
         }
 
@@ -2996,6 +3073,65 @@ abstract class NativeComponent
             NativeCallbacks::forget($id);
             AsyncTaskRegistry::forget($id);
         }
+    }
+
+    /**
+     * Run the `finished` callback of a motion, on the component it was
+     * written in. Like an async task's, it is dropped once that component, or
+     * the screen that started the motion, is no longer showing. Returns
+     * whether it ran.
+     */
+    private function runMotionFinished(mixed $payload): bool
+    {
+        $token = is_array($payload) ? ($payload['token'] ?? null) : null;
+        $taken = is_string($token) ? SharedValue::takeFinished($token) : null;
+
+        if ($taken === null) {
+            return false;
+        }
+
+        [$callback, $origin] = $taken;
+        $writtenIn = (new \ReflectionFunction($callback))->getClosureThis();
+
+        return $this->runWhereShowing($callback, $writtenIn instanceof self ? $writtenIn : $origin, 'motion finished');
+    }
+
+    /** Run what `SharedValue::onChange()` was given. Returns whether it ran. */
+    private function runValueChanged(mixed $payload): bool
+    {
+        $token = is_array($payload) ? ($payload['token'] ?? null) : null;
+        $value = is_array($payload) ? ($payload['value'] ?? null) : null;
+
+        if (! is_string($token) || ! is_numeric($value)) {
+            return false;
+        }
+
+        $changed = SharedValue::changed($token, (float) $value);
+
+        if ($changed === null) {
+            return false;
+        }
+
+        [$callback, $owner] = $changed;
+
+        try {
+            return $this->runWhereShowing(fn () => $callback((float) $value), $owner, 'value changed');
+        } finally {
+            SharedValue::heard($token);
+        }
+    }
+
+    private function runWhereShowing(\Closure $callback, ?self $owner, string $why): bool
+    {
+        if ($owner !== null && ! in_array($owner, iterator_to_array($this->componentTree(), false), true)) {
+            NativeRouter::debugLog("{$why}: dropped, the component it belongs to is no longer showing");
+
+            return false;
+        }
+
+        ($owner ?? $this)->__runHandler($callback);
+
+        return true;
     }
 
     /**
@@ -4797,6 +4933,31 @@ abstract class NativeComponent
         error_log('NativePHP: '.$e->getMessage());
     }
 
+    /**
+     * `native:model` and `@change` on the same element: sync the property
+     * exactly as `native:model` alone does, then call the authored handler
+     * with the same value, exactly as `@change` alone would.
+     *
+     * The handler runs even when the sync throws (a ValidationException
+     * from an updated*() hook, a #[Locked] property), because the element's
+     * value changed either way. Each step is its own interaction, so
+     * ValidatesInput keeps the messages from both.
+     */
+    public function __syncPropertyThen(string $property, string $handler, mixed $value): void
+    {
+        try {
+            $this->__invokeInteraction('__syncProperty', [$property, $value]);
+        } finally {
+            $callback = CallbackRegistry::parse($handler);
+
+            if (method_exists($this, $callback['method'])) {
+                $this->__invokeInteraction($callback['method'], [...$callback['args'], $value]);
+            } else {
+                $this->reportInvalidHandler(InvalidHandlerException::unknown($this, $callback['method']));
+            }
+        }
+    }
+
     /** @internal State pipeline hook dispatch, scoped inside the component. */
     final public function __invokeStateHook(string $method, array $parameters): void
     {
@@ -5732,6 +5893,7 @@ abstract class NativeComponent
             '__overlayDismiss',
             '__overlaySetFontSize',
             '__syncProperty',
+            '__syncPropertyThen',
             CallbackRegistry::ASSIGN,
             CallbackRegistry::TOGGLE,
         ];

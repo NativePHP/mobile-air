@@ -1,243 +1,112 @@
 ---
 name: nativephp-v3-to-v4-upgrade
-description: "Upgrade a NativePHP Mobile v3 app (Livewire/Volt/Flux in a web view) to v4 native SuperNative EDGE UI. Covers the composer/package moves the docs don't mention, the plugin rename, fonts and theme-push timing, the silent-failure layout traps, testing, and cutover. Activate when a project is on nativephp/mobile v3, when composer requires nativephp/native-ui, when native screens render as system font or blank/overlapping boxes, or when the user asks to upgrade/migrate to v4."
+description: "Upgrades a NativePHP Mobile v3 app to v4, and v4 apps across minor versions: PHP 8.3+, removing the mobile-device/dialog/file/system plugins, the nativephp/native-ui → nativephp/mobile-ui rename, opt-in Vite, APP_ENV=production releases (4.5), supported_locales (4.6), then converting Livewire web-view screens to native SuperNative screens. Activate when composer.json requires nativephp/mobile ^3 or nativephp/native-ui, when composer refuses to resolve nativephp/mobile v4, or when the user asks to upgrade or migrate to v4."
 ---
 
-# NativePHP Mobile v3 → v4 Upgrade
+# Upgrading NativePHP Mobile to v4
 
-Battle-tested from migrating WhipRate mobile (18 screens, 21 Livewire components, full Flux Pro UI) to
-100% native EDGE with 700+ passing tests. Follow the phases in order.
+Two separate jobs, in this order:
 
-**The defining property of v4 debugging: almost every failure is SILENT.** Unsupported classes are
-dropped, unsized nodes render nothing, a theme push that arrives too late leaves the system font in
-place — none of it errors. When something looks wrong, assume "dropped silently" before "styled
-wrong", and verify against source rather than reasoning about it.
+1. **Upgrade the dependencies** (below). v4 runs existing v3 web-view apps unchanged once Composer resolves, so do
+   this first and get a working build.
+2. **Convert screens to native UI**, one at a time. The `nativephp-webview-to-native` skill maps Livewire and Inertia
+   idioms to their native equivalents; this skill adds the project-level plan.
 
-## Phase 0 — Setup (get this wrong and everything fails)
+Source of truth: `https://nativephp.com/docs/mobile/4/getting-started/upgrade-guide.md` (or `get_page` with
+`mobile/4/getting-started/upgrade-guide`). Read it for the current version's notes.
 
-### The package moved, and the marketplace lags
+## 1. Dependencies
 
-The UI component library was **renamed**, and this is not in most docs:
+1. **PHP 8.3+** on the machine running Composer and artisan (4.0–4.4 required 8.4; 4.5 restored 8.3).
+2. **Remove the four plugins that are now core.** `nativephp/mobile` v4 conflicts with `nativephp/mobile-device`,
+   `-dialog`, `-file` and `-system`, so Composer refuses to resolve while any is installed:
 
-| v3 / older | v4 |
-|---|---|
-| `nativephp/native-ui` | `nativephp/mobile-ui` |
-| `Nativephp\NativeUi\` | `Native\Mobile\UI\` |
-| type `nativephp-ui-plugin` | type `nativephp-plugin` |
+   ```bash
+   php artisan native:plugin:uninstall --core-v4          # unregisters and removes whichever are installed
+   ```
 
-Three composer facts that block a naive `composer require`:
+   No code changes: the `Native\Mobile\Facades\{Device, Dialog, File, System}` facades and their events are the same.
+3. **The UI library was renamed.** If `composer.json` requires `nativephp/native-ui`, replace it with
+   `nativephp/mobile-ui`, and change the namespace `Nativephp\NativeUi\` to `Native\Mobile\UI\` everywhere, including
+   `plugins()` in `app/Providers/NativeServiceProvider.php`.
+4. **Require v4 and reinstall the native projects:**
 
-1. **`plugins.nativephp.com` may only publish a stale branch.** If `composer show nativephp/mobile-ui`
-   lists one old dev branch, add a **vcs** repository for `https://github.com/NativePHP/mobile-ui`
-   and list it FIRST — composer repos are canonical, so the first one providing the package wins.
-2. **`nativephp/mobile` lives in the `mobile-air` repo** (`https://github.com/NativePHP/mobile-air`),
-   not `NativePHP/mobile`.
-3. **`mobile-ui` requires `nativephp/mobile: ^4.0`**, and mobile's `dev-main` carries no
-   `branch-alias`, so the solver rejects it. Use an inline alias:
-   `"nativephp/mobile": "dev-main as 4.0.99"`.
+   ```bash
+   composer require nativephp/mobile:^4.10 nativephp/mobile-ui -W   # -W lets Composer move other packages too
+   php artisan native:plugin:register nativephp/mobile-ui
+   php artisan native:plugin:list                 # mobile-ui must show as registered
+   php artisan native:install both                # rewrites nativephp/ios and nativephp/android for v4
+   ```
 
-`mobile-ui` also raises the **iOS minimum to 18.2**. Check your deployment target before upgrading.
+   A third-party plugin that still requires `nativephp/mobile ^3` blocks the resolve: update it to a v4 release or
+   remove it first.
 
-### Register the plugin — installing is not enough
+   `nativephp/mobile-ui` needs a recent core (it requires `^4.9` today), so don't pin `~4.0.0`.
+5. **Vite is opt-in.** `native:run` and `native:watch` no longer start it. Add `--vite` where the app needs HMR, and
+   drop `--no-vite` from scripts.
+6. **Later minor versions**:
+   - 4.5: only builds packaged with `APP_ENV=production` can go to the public stores; anything else is a testing build.
+   - 4.6: translated iOS permission strings ship only for locales in the `supported_locales` config key (plus
+     `app.locale`). Add the key to a `config/nativephp.php` published before 4.6.
+7. **Plugin authors** widen their constraint to `"nativephp/mobile": "^3.0|^4.0"` and drop any dependency on the four
+   core plugins.
 
-`php artisan native:plugin:register nativephp/mobile-ui`, verify with `native:plugin:list`. The app's
-`app/Providers/NativeServiceProvider::plugins()` imports the provider **by FQCN**, so the namespace
-change has to be applied there too. Device builds then need a `native:run`, which you can run yourself
-(`php artisan native:run <ios|android> <device> --no-tty -n` on a booted simulator or running emulator).
+Then build once (`php artisan native:run <ios|android> <device> --no-tty -n`) and check the existing app still runs
+before converting anything.
 
-Without the UI plugin, `nativephp/mobile` ships the EDGE runtime but NOT the component library
-(text/image/button/list/inputs, bottom-sheet, layout builders, `Theme`, `config/native-ui.php`, icon
-tooling) — every element throws "Unknown native element type".
+## 2. Converting a Livewire app to native screens
 
-### Removal ordering for Livewire packages
+### Plan before writing screens
 
-Strip `VoltServiceProvider` (and any Livewire-touching provider) from `bootstrap/providers.php`
-**before** `composer remove livewire/flux-pro livewire/flux livewire/volt livewire/livewire` —
-`composer remove` triggers `package:discover`, which boots the app and fatals on missing classes.
-Also delete the `flux-pro` entry from composer.json `repositories`.
+- **Inventory** every routed screen: what state it loads (requests, caches, DTOs), every action, event and navigation,
+  the Livewire mechanics it uses, and the tests that cover it. Note embedded components (modals, permission prompts)
+  under the screens that will absorb them.
+- **Design**: move the real palette and type out of the Tailwind CSS into `config/native-ui.php`
+  (`php artisan vendor:publish --tag=native-ui-config`): a `theme` with `light` and `dark` values for every role,
+  `fonts` aliases, and `php artisan native-ui:generate-icons` for the `App\Icons` enums.
+- **Scaffold** shared chrome (`NativeLayout` classes for tabs and stacks, colours from `theme()`), then move routes into
+  `routes/mobile.php` as `Route::native()` / `Route::nativeGroup()`, keeping every URI and route name, and remove them
+  from `routes/web.php`. Static segments go before `{param}` siblings (`/cars/create` before `/cars/{id}`).
+- Convert shared partials (cards, rows, sheets) first, as child components or `resources/views/native/partials/`
+  includes, so screen conversions reuse them.
 
-### Trust source over docs
+### While converting
 
-Package READMEs and bundled skill docs can be **ahead of the shipped code** — v4 docs referenced
-`php artisan native:font` months before any package shipped it. The truth is
-`vendor/nativephp/mobile-ui/src/`, `vendor/nativephp/mobile/src/Edge/`, and the renderers under
-`resources/ios/` + `resources/android/`. If a documented command is missing, check which package it
-belongs to before assuming your install is broken.
+- Keep the data layer (models, requests, services, caches) untouched; only the screen layer changes.
+- Port each screen's tests to `Native::test()` / `Native::visit()` as you go. Add `ref` attributes to the elements
+  tests target.
+- Expect silent failures: an unsupported Tailwind class, an unknown attribute or an unsized node is dropped without an
+  error. When something looks wrong, check the element's docs page and whether the class is supported
+  (`Native\Mobile\Edge\TailwindParser::parse('the-class')` in `php artisan tinker` returning `[]` means it isn't, unless
+  it is a platform variant for the other OS) before assuming a styling mistake.
+- A native capability the web view had (HEIC conversion, a JS SDK) becomes a plugin decision, never a web-view
+  fallback.
+- Livewire packages: remove `VoltServiceProvider` and other Livewire providers from `bootstrap/providers.php` before
+  `composer remove livewire/...`; `composer remove` runs `package:discover`, which boots the app and fails on the
+  missing classes.
 
-## Phase 1 — Understand (before writing any screen)
+### Traps that still render wrong without an error
 
-Produce three docs (parallel agents if orchestrating):
-- **API reference from vendor source**: element catalog, `TailwindParser` whitelist, `NativeComponent`
-  lifecycle, routing macros, layout builders, testing API.
-- **Screen inventory**: per routed screen — state seeding (exact request/cache/DTO classes), every
-  action, events, navigation, UI outline, Livewire mechanics needing translation, covering tests.
-  Document non-routed embedded components (modals, permission managers) under the parent screens that
-  must absorb them.
-- **Design plan**: trace the real palette/typography out of the Tailwind CSS into a
-  `config/native-ui.php` theme (light+dark for every role), plus tab/stack layout designs.
+- An empty `<native:column>` has no size of its own, so with no `w-*`/`h-*` (or a parent that stretches it) it
+  collapses and its background never shows. Size it, or use `<native:rect />` for a solid fill or scrim.
+- Inside `<native:stack>`, absolute children keep their own size: `absolute inset-0` does not stretch them. Use
+  `absolute top-0 left-0 w-full h-full`. (In a column or row, opposing insets do stretch.)
+- Aspect ratio belongs on the container: give the stack `aspect-[3/4]` and the image `w-full h-full`, or a remote
+  image's small natural size collapses the stack.
+- `leading-*` is spacing between lines: no effect on single-line text, and iOS can't tighten below the font's natural
+  line height.
+- Fonts: the web view loaded them from a CDN; a native app bundles them. `php artisan native:font Inter` downloads a
+  Google Font into `resources/fonts/` (pick styles interactively; non-interactive runs fetch Regular), and fonts appear
+  only after a rebuild. A `font-*` weight class changes the weight of a Regular or family font; an alias that names a
+  specific face (`Inter-Bold`) draws that face as-is.
+- `scale-*` classes aren't supported.
 
-## Phase 2 — Scaffold (foundation before fan-out)
+### Cutover
 
-Order: publish native-ui config → fill theme+fonts → `native-ui:generate-icons` → write `NativeLayout`
-classes (tabs / stack / form-stack / guest; `theme()` for all chrome colors, no hex) → move the screens
-into `routes/mobile.php` as `Route::native()`/`Route::nativeGroup()` preserving every URI and route name,
-and delete the Livewire routes from `routes/web.php` (the package loads `routes/mobile.php` itself, only in
-native contexts) →
-generate ONE component with `native:make` to prove path conventions → write a `conventions.md`
-contract doc (namespaces, paths, layout assignments, theme tokens, gotchas) that all converters read.
-
-Route order matters: static segments before `{param}` siblings (`/cars/create` before `/cars/{id}`).
-Routes may reference not-yet-existing classes — registration is string-based, the app still boots.
-
-### Fonts — the single most confusing part of the upgrade
-
-The webview pulled fonts from a CDN. Native cannot. The whole custom-font path lives in
-**`mobile-ui`**, not `nativephp/mobile`:
-
-1. `php artisan native:font Inter --weights=400,600,700,900 --italic` downloads Google Fonts straight
-   into `resources/fonts/`. **This command ships in `mobile-ui`.** Looking for it in
-   `nativephp/mobile` is a dead end no matter how current that package is.
-2. `CopyFontsCommand` (the plugin's `copy_assets` build hook) bundles `resources/fonts/*` into each
-   native project at build time. Fonts only appear after a real `native:run`.
-3. Register semantic aliases in `config/native-ui.php` `fonts` and use them in views (`font="headline"`).
-   The **`default` alias is the app-wide font and supersedes the legacy `font-family` typography
-   token** when both are set.
-4. `--default` sets the app-wide alias — but it uses the LAST file it downloaded, which is often an
-   italic. Check the value it wrote.
-
-**Two traps that both present as "my font isn't working" (text renders as SF Pro / Roboto, upright):**
-
-- **The theme push can fire before the bridge is reachable.** `Theme::pushToNative()` no-ops when
-  `nativephp_call` isn't available, and `NativeUIServiceProvider` pushes from its own `boot()`. If it
-  no-ops, the native side keeps its defaults — **alias map empty, font family "System"** — so every
-  `font="…"` silently falls back. Re-push once the container is fully booted:
-  ```php
-  // app/Providers/NativeServiceProvider::boot()
-  $this->app->booted(fn () => Theme::pushToNative());
-  ```
-- **A `font=` attribute needs a matching weight class.** Without `font-extrabold` / `font-semibold`
-  alongside it, the face collapses to the regular weight.
-
-**Colors working is NOT evidence the theme push works.** `bg-theme-*` classes are resolved to literal
-hex per node in PHP, so colors look correct even when the bridge push never lands. That mismatch is
-exactly what makes this read as a font-config problem instead of a theme-push one.
-
-## Phase 3 — Shared partials before screens
-
-Convert shared cards/skeletons/buttons/sheets to `resources/views/native/partials/` FIRST, with a
-`PartialsTest.php` harness proving each renders. Document the host contract (required vars, action
-names the host screen must implement, refs for tests) in conventions.md. Screen converters then
-`@include('native.partials.X')` — parent public props propagate into includes automatically.
-
-## Phase 4 — Convert screens (parallelizable, one agent per screen)
-
-Strict file-ownership: each converter owns its component class, view, screen sub-partials, and test
-file; NEVER edits routes, config, layouts, shared partials, or the data layer. Blockers get reported,
-not fixed inline. Keep the entire data layer (Saloon requests, caches, DTOs, services) untouched.
-
-### Livewire → EDGE translation
-
-- **`native:model` is LIVE by default** — the opposite of Livewire 3. Add `.blur`/`.debounce.Xms`
-  where the old code used deferred binding.
-- **No built-in `validate()`**: manual `Validator` + `public array $errors` + `@nativeError`.
-- **No query strings on native routes**: `?foo=1` becomes navigation data read via `$this->data('foo')`
-  in `mount()`.
-- `wire:init` → `#[Lazy]` + `placeholder()`; `x-intersect` infinite scroll → `@endReached` (throttle
-  it); pull-to-refresh → `refreshable`/`@refresh`; `wire:poll` → `#[Poll(ms)]`; flux modals →
-  `native:bottom-sheet`/`native:modal`; teleported nav actions → per-screen
-  `navigationOptions`/`bottomBar`; `hideTabBar` → `$hidesTabBar`.
-- **Traits calling Livewire's `$this->redirect()`**: add a screen-local `redirect()` proxy forwarding
-  to `navigate()` rather than editing the shared trait mid-migration; port it properly in cleanup.
-- **Icons**: `App\Icons` enums via `:ios`/`:android`; a raw SF Symbol / Material name string is
-  accepted when an enum case is missing.
-- **Event directives interpolate**: `@tap="{{ $action }}({{ $id }})"` works — enables parametrizable
-  partials.
-- Missing native capability (e.g. HEIC conversion the webview did)? Flag for a **plugin** decision —
-  never fall back to the web view.
-
-### Layout traps that render NOTHING and never error
-
-These cost the most time. All verified from renderer source.
-
-1. **An empty `<native:column>` paints nothing.** `NativeUIColumnRenderer` opens with
-   `if node.children.isEmpty { Color.clear }` — background, width and height all discarded. Use
-   **`<native:rect />`** (self-closing) for any solid fill or scrim band; it renders
-   `Rectangle().fill(...)` from `style.bg_color`. `native:circle` / `native:line` are the equivalents
-   for other shapes.
-2. **Absolute children are ANCHORED, never stretched.** `NativeUIStackLayout` and
-   `FlexContainer.placeAbsolute` place a child at its own measured size. Opposing insets do NOT imply
-   a size the way they do in CSS, so `absolute inset-0` yields an intrinsic-sized child at top-left —
-   nothing at all for a rect. To fill a stack: `absolute top-0 left-0 w-full h-full`.
-3. **A zero inset means "no anchor on that edge."** The packed node struct has no spare byte to
-   distinguish an unset edge from an explicit `0`, so `bottom-0` pins to the **TOP** and `right-0`
-   anchors **LEFT**. Use the smallest real value (`bottom-px`) when you want flush. Negative insets
-   deliberately overhang (`-right-8` bleed).
-4. **Aspect ratio goes on the STACK, not the image.** A remote image's natural size is tiny, so
-   `<native:stack class="w-full"><native:image class="aspect-[3/4]">` leaves the stack collapsed and
-   the image overflows every sibling below it. Put `aspect-[3/4]` on the stack and give the image
-   `w-full h-full`.
-5. **Unsupported Tailwind classes are dropped in silence.** Verify before assuming:
-   `TailwindParser::parse('the-class')` returning `[]` means unsupported. Known gaps:
-   `scale-*`, per-corner radii (`rounded-t-xl` — only uniform keys parse), `max-w-*` / `min-w-*`.
-   Gradients (`bg-gradient-to-*` / `bg-linear-to-*` with `from`/`via`/`to`) and `inset-*` ARE
-   supported as of 2026-07.
-6. **`leading-*` maps to SwiftUI `.lineSpacing`** — space BETWEEN lines. It is a no-op on single-line
-   text, and iOS cannot tighten below the font's natural line height. Adjust padding instead.
-7. **Image `src` must be an absolute on-device path** — `public_path('img/x.png')`. A relative
-   `img/x.png` is handed to AsyncImage/Coil, which can't resolve it, and renders blank.
-
-### Tests are the safety net
-
-Port every legacy Livewire test to `Native\Mobile\Testing\Native::test()`/`Native::visit()` with
-`FakeBridge` + Saloon `MockClient`. Cover happy/failure/weird paths (401→login redirect, offline,
-empty feeds). Add `ref` attributes to interactive elements for test targeting.
-
-Wire-format facts that make assertions land first time:
-- The test harness renders through `createElement`, a **different code path from the device's
-  streaming collector**. A prop can work in tests and be missing on device, or vice versa.
-- Fills live at **`style.bg_color`** as `#AARRGGBB` — there is no `props.bg`.
-- `uppercase` is applied by the renderer, so the `text` prop keeps its **original case**.
-- `layout.position` is `[top, right, bottom, left]`; `layout.position_type === 1` means absolute.
-- `assertElement($type, $matcher)` + `tree()` for structural assertions; guard `position` with an
-  `is_array`/`count` check, since not every node carries one.
-
-## Phase 5 — Integrate + cutover
-
-1. Integrator: fix reported blockers, verify every route resolves (`NativeRouter->resolve()` returns
-   `['class','layout','params']`), run the full native suite plus untouched data-layer suites, and
-   grep native views for hex literals / non-whitelist classes / leftover `wire:`/`flux:` syntax.
-2. Only once green: delete `app/Livewire`, `resources/views/livewire`, `resources/views/flux`, legacy
-   `resources/views/components`, and old Livewire test dirs. Rewrite generic smoke tests
-   (`assertSeeLivewire` → route-resolution or `Native::visit()->assertScreen()`).
-3. `composer dump-autoload`, full suite, `vendor/bin/pint --dirty`, `php artisan native:validate`.
-4. Rebuild with `native:run` on a simulator or emulator as the final check — plugin registration, plugin
-   Swift/Kotlin sources AND bundled fonts all compile in at build time.
-
-## Patching the framework during an upgrade
-
-Local path checkouts of `mobile` / `mobile-ui` are common on this path. If you add a style utility,
-it must travel **three layers**, and the collector has **four** call sites — missing one produces the
-classic "works in tests, missing on device" split:
-
-- `mobile/src/Edge/TailwindParser.php` — class → attrs. A feature spanning several classes (like
-  gradients) needs a **deep-merge** branch in `parse()`, as `dark` has; a flat `array_merge` lets the
-  last class clobber the earlier ones.
-- `mobile/src/Edge/NativeElementCollector.php` — attrs → wire. Sites: `openStreaming`,
-  `leafStreaming` (each with a builtin and a plugin branch), and **`createElement`**, which is what
-  the test harness uses.
-- `NodeStyleModifier.swift` / `NodeModifiers.kt` — the single choke point where every node's
-  background is painted; wiring there makes a utility work on any element.
-
-The node is a **packed 160-byte binary struct** with fixed offsets, so the style block cannot take
-variable-length data — ride the **props bag** instead (`dark_bg_color` does). Unknown prop keys are
-fine: the encoder falls back to an inline string for anything outside the interned `PropKey` table.
-
-## Orchestration notes (multi-agent)
-
-- The `conventions.md` contract doc is what makes parallel conversion safe — write it before fan-out,
-  append the partials contract to it.
-- Effort scaling: complex screens (multi-step forms, camera, geolocation) get high effort; simple
-  lists don't.
-- Workflow `args` may arrive as a JSON string — guard with
-  `typeof args === 'string' ? JSON.parse(args) : args`.
-- Cache-resume: fix a workflow script bug and resume with the same run ID; completed agents replay free.
+1. Run the whole native test suite and the untouched data-layer suites; grep native views for hex colours,
+   `wire:` / `flux:` syntax and classes the parser drops.
+2. Only when green, delete `app/Livewire`, `resources/views/livewire`, Flux views and the old Livewire tests, and
+   rewrite smoke tests (`assertSeeLivewire` → `Native::visit('/')->assertScreen(Home::class)`).
+3. `composer dump-autoload`, the full suite, `php artisan native:validate`.
+4. Rebuild on a simulator or emulator. Plugin registration, plugin native code and bundled fonts only take effect in
+   a build.

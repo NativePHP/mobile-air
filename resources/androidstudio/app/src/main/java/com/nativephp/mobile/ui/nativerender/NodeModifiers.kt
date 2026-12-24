@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.heightIn
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
@@ -26,10 +28,18 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.dp
 
 // MARK: - Linear Gradient
@@ -57,11 +67,13 @@ fun linearGradientBrush(props: GenericProps, isDarkMode: Boolean): Brush? {
     val raw = darkRaw.ifEmpty { props.getString("gradient_stops", "") }
     if (raw.isEmpty()) return null
 
-    val colors = raw.split(",")
-        .filter { it.isNotBlank() }
-        .map { argbToComposeColor(ColorParser.parse(it.trim())) }
+    val stops = raw.split(",").filter { it.isNotBlank() }.map { ColorParser.parse(it.trim()) }
+    if (stops.size < 2) return null
 
-    if (colors.size < 2) return null
+    val names = if (stops.size == 3) listOf("gradient_from", "gradient_via", "gradient_to") else listOf("gradient_from", "gradient_to")
+    val colors = stops.mapIndexed { index, argb ->
+        argbToComposeColor(names.getOrNull(index)?.let { SharedValueStore.boundColor(it, props, argb) } ?: argb)
+    }
 
     val dx = props.getFloat("gradient_dx", 0f)
     val dy = props.getFloat("gradient_dy", 1f)
@@ -136,6 +148,7 @@ fun nodeShape(radius: Float, props: GenericProps): RoundedCornerShape =
 
 fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boolean): Modifier {
     if (style == null) return this
+    if (BOUND_STYLES.any { props.has(it) }) return boundNodeStyle(style, props, isDarkMode)
 
     var mod = this
     val radius = style.borderRadius
@@ -156,11 +169,7 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
     val animateLoop = props.getBool("animate-loop")
     val opacitySharedBound = props.getString("opacity_sv", "").isNotEmpty()
     if (animateDuration <= 0f && !animateLoop && !opacitySharedBound) {
-        val darkOpacity = if (isDarkMode) props.getFloat("dark_opacity", 0f) else 0f
-        val opacity = if (darkOpacity > 0f) darkOpacity else style.opacity
-        if (opacity < 1f && opacity >= 0f) {
-            mod = mod.alpha(opacity)
-        }
+        mod = mod.nodeOpacity(style, props, isDarkMode)
     }
 
     // Background color (with dark mode override)
@@ -220,6 +229,8 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
     // matching CSS where background-image paints over background-color.
     val gradient = linearGradientBrush(props, isDarkMode)
 
+    val glows = style.elevation > 0f || (glowArgb != 0 && glowRadius > 0f)
+
     if (gradient != null) {
         mod = mod.background(gradient, shape)
     } else if (bgArgb != 0) {
@@ -227,7 +238,7 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
         if (bgColor != Color.Transparent) {
             mod = mod.background(bgColor, shape)
         }
-    } else if (style.elevation > 0f || (glowArgb != 0 && glowRadius > 0f)) {
+    } else if (glows) {
         // Elevation / glow needs a background to be visible — add white if none specified
         mod = mod.background(Color.White, shape)
     }
@@ -261,10 +272,18 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
     // Default NativePHP minSdk is 33, so production apps get real blur.
     val blurRadius = props.getFloat("blur", 0f)
     if (blurRadius > 0f) {
-        mod = mod.blur(blurRadius.dp)
+        mod = mod.nodeBlur(blurRadius)
     }
 
     return mod
+}
+
+internal fun Modifier.nodeBlur(radius: Float): Modifier = blur(radius.dp)
+
+internal fun Modifier.nodeOpacity(style: NodeStyle, props: GenericProps, isDarkMode: Boolean): Modifier {
+    val darkOpacity = if (isDarkMode) props.getFloat("dark_opacity", 0f) else 0f
+    val opacity = if (darkOpacity > 0f) darkOpacity else style.opacity
+    return if (opacity < 1f && opacity >= 0f) alpha(opacity) else this
 }
 
 // MARK: - Layout Modifier
@@ -284,14 +303,28 @@ fun Modifier.nodeLayout(
     safeAreaTop: Float,
     safeAreaBottom: Float,
     availableWidth: Float,
-    availableHeight: Float
+    availableHeight: Float,
+    safeAreaLeft: Float = 0f,
+    safeAreaRight: Float = 0f,
+    /** Set for a node with padding bound to a shared value. */
+    boundProps: GenericProps? = null,
 ): Modifier {
     if (layout == null) return this
 
     var mod = this
 
     // Padding
-    if (layout.paddingTop > 0f || layout.paddingRight > 0f ||
+    if (boundProps != null) {
+        mod = mod.edges { side ->
+            val literal = when (side) {
+                Side.TOP -> layout.paddingTop
+                Side.RIGHT -> layout.paddingRight
+                Side.BOTTOM -> layout.paddingBottom
+                Side.LEFT -> layout.paddingLeft
+            }
+            (SharedValueStore.bound(side.padding, boundProps, literal) ?: literal).coerceAtLeast(0f)
+        }
+    } else if (layout.paddingTop > 0f || layout.paddingRight > 0f ||
         layout.paddingBottom > 0f || layout.paddingLeft > 0f) {
         mod = mod.padding(
             start = layout.paddingLeft.dp,
@@ -302,15 +335,20 @@ fun Modifier.nodeLayout(
     }
 
     // Safe area padding. `safe_area` encodes which edges to inset:
-    //   0 = none, 1 = both (legacy), 2 = top only, 3 = bottom only.
+    //   0 = none, 1 = all edges, 2 = top only, 3 = bottom only.
     // Top-only / bottom-only let a layout's wrapper free one edge so a
     // chrome bar (NavBar / TabBar) can extend its bg through the system
     // inset zone, while the wrapper still handles the other edge.
+    // `1` also takes the side insets: in landscape the 3-button
+    // navigation bar and the camera cutout sit on a side.
     if (layout.safeArea != 0) {
-        val applyTop = layout.safeArea == 1 || layout.safeArea == 2
-        val applyBottom = layout.safeArea == 1 || layout.safeArea == 3
-        mod = mod.padding(
+        val all = layout.safeArea == 1
+        val applyTop = all || layout.safeArea == 2
+        val applyBottom = all || layout.safeArea == 3
+        mod = mod.absolutePadding(
+            left = if (all) safeAreaLeft.dp else 0.dp,
             top = if (applyTop) safeAreaTop.dp else 0.dp,
+            right = if (all) safeAreaRight.dp else 0.dp,
             bottom = if (applyBottom) safeAreaBottom.dp else 0.dp
         )
     }
@@ -487,3 +525,126 @@ fun Modifier.nodeAccessibility(node: NativeUINode): Modifier {
     return clearAndSetSemantics { contentDescription = description }
 }
 
+
+/**
+ * A `width` or `height` bound to a shared value. The value is read while
+ * measuring, so a frame of it lays out again without recomposing.
+ */
+internal fun Modifier.boundSize(node: NativeUINode): Modifier {
+    val props = node.props
+    val bindsWidth = props.has("width_sv")
+    val bindsHeight = props.has("height_sv")
+    if (!bindsWidth && !bindsHeight) return this
+
+    return layout { measurable, constraints ->
+        fun size(prop: String, initial: Float?): Int =
+            (SharedValueStore.bound(prop, props, initial ?: 0f) ?: 0f).coerceAtLeast(0f).dp.roundToPx()
+
+        val width = if (bindsWidth) constraints.constrainWidth(size("width", node.layout?.width)) else null
+        val height = if (bindsHeight) constraints.constrainHeight(size("height", node.layout?.height)) else null
+        val placeable = measurable.measure(
+            constraints.copy(
+                minWidth = width ?: constraints.minWidth,
+                maxWidth = width ?: constraints.maxWidth,
+                minHeight = height ?: constraints.minHeight,
+                maxHeight = height ?: constraints.maxHeight,
+            ),
+        )
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+}
+
+internal enum class Side(val padding: String, val margin: String) {
+    TOP("padding-top", "margin-top"),
+    RIGHT("padding-right", "margin-right"),
+    BOTTOM("padding-bottom", "margin-bottom"),
+    LEFT("padding-left", "margin-left");
+
+    companion object {
+        fun bindsPadding(props: GenericProps): Boolean = entries.any { props.has("${it.padding}_sv") }
+        fun bindsMargin(props: GenericProps): Boolean = entries.any { props.has("${it.margin}_sv") }
+    }
+}
+
+/**
+ * Room around what comes after it, in dp. It is read while measuring, so a
+ * frame of it composes nothing. Less than none pulls the neighbours in.
+ */
+private fun Modifier.edges(room: (Side) -> Float): Modifier = layout { measurable, constraints ->
+    val (top, right) = room(Side.TOP).dp.roundToPx() to room(Side.RIGHT).dp.roundToPx()
+    val (bottom, left) = room(Side.BOTTOM).dp.roundToPx() to room(Side.LEFT).dp.roundToPx()
+    val (across, down) = left + right to top + bottom
+
+    val placeable = measurable.measure(constraints.offset(-across, -down))
+    layout(constraints.constrainWidth(placeable.width + across), constraints.constrainHeight(placeable.height + down)) {
+        placeable.place(left, top)
+    }
+}
+
+/**
+ * Moves a node's margins along with the shared values bound to them. Its
+ * container has already set the ones PHP sent aside, so this adds what they
+ * have changed by since.
+ */
+internal fun Modifier.boundMargin(node: NativeUINode): Modifier {
+    val props = node.props
+    if (!Side.bindsMargin(props)) return this
+    val layout = node.layout
+
+    return edges { side ->
+        val literal = when (side) {
+            Side.TOP -> layout?.marginTop
+            Side.RIGHT -> layout?.marginRight
+            Side.BOTTOM -> layout?.marginBottom
+            Side.LEFT -> layout?.marginLeft
+        } ?: 0f
+        (SharedValueStore.bound(side.margin, props, literal) ?: literal) - literal
+    }
+}
+
+/**
+ * Has the shared values a node names with `measure-width`, `-height`, `-x`
+ * and `-y` follow its size, before its transforms, and its place on the
+ * screen, in points.
+ *
+ * [overflows] is for one inside a box whose height follows a value, usually
+ * this very one: it is as tall as it would like to be, however little of it
+ * the box shows.
+ *
+ * iOS twin: `NodeMeasureModifier` in `NodeLayoutModifier.swift`.
+ */
+internal fun Modifier.nodeMeasure(props: GenericProps, overflows: Boolean = false): Modifier {
+    val width = props.getInt("measure_width", 0)
+    val height = props.getInt("measure_height", 0)
+    val x = props.getInt("measure_x", 0)
+    val y = props.getInt("measure_y", 0)
+    if (width <= 0 && height <= 0 && x <= 0 && y <= 0) return this
+
+    // The density the size was measured with.
+    val density = FloatArray(1) { 1f }
+    fun report(id: Int, pixels: Float) {
+        val points = pixels / density[0]
+        if (id > 0 && SharedValueStore.current(id) != points) SharedValueStore.set(id, points)
+    }
+
+    val measured = layout { measurable, constraints ->
+        density[0] = this.density
+        val placeable = measurable.measure(
+            if (overflows && height > 0) constraints.copy(maxHeight = Constraints.Infinity) else constraints,
+        )
+        layout(placeable.width, constraints.constrainHeight(placeable.height)) { placeable.place(0, 0) }
+    }.onSizeChanged { size ->
+        report(width, size.width.toFloat())
+        report(height, size.height.toFloat())
+    }
+    if (x <= 0 && y <= 0) return measured
+
+    return measured.onGloballyPositioned { place ->
+        val at = place.positionInWindow()
+        report(x, at.x)
+        report(y, at.y)
+    }
+}
+
+/** True inside a node whose height follows a shared value. */
+internal val LocalInBoundHeight = staticCompositionLocalOf { false }

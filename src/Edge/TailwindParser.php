@@ -397,7 +397,9 @@ class TailwindParser
     public static function parse(string $classString): array
     {
         if (isset(self::$cache[$classString])) {
-            self::recordUnsupported(self::$unsupportedCache[$classString] ?? []);
+            if (self::$diagnosticScopes !== []) {
+                self::recordUnsupported(self::$unsupportedCache[$classString] ?? []);
+            }
 
             return self::$cache[$classString];
         }
@@ -790,6 +792,11 @@ class TailwindParser
             // Position
             $class === 'absolute' => ['positionType' => 1],
             $class === 'relative' => ['positionType' => 0],
+
+            // What hangs over the edges is cut off, or not. Scrolling is a
+            // scroll-view's, so `overflow-auto` and `-scroll` stay unknown.
+            $class === 'overflow-hidden' => ['overflow' => 1],
+            $class === 'overflow-visible' => ['overflow' => 0],
 
             // Padding
             str_starts_with($class, 'px-') => self::parseSpacingAxis('padding', 'x', substr($class, 3)),

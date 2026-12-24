@@ -3,6 +3,7 @@
 namespace Native\Mobile\Edge;
 
 use Native\Mobile\Edge\Exceptions\UnknownElementException;
+use Native\Mobile\Edge\Exceptions\UnreadableTagException;
 
 /**
  * Compiles <native:*> tags directly into NativeElementCollector calls,
@@ -90,6 +91,7 @@ class NativeTagPrecompiler
         'dragEnd',
         'trigger',
         'navigated',
+        'entered',
     ];
 
     /** @var string[] Plugin-declared `@event` names. */
@@ -104,6 +106,22 @@ class NativeTagPrecompiler
 
     /** Cheap test for a view that has anything for compileComponentSlots() to do. */
     private const SLOT_DIRECTIVES = '/@(?:component|endComponentClass|slot|endslot|include|each)/i';
+
+    /**
+     * What is between the quotes of an attribute, as patterns. A Blade echo
+     * counts as a whole, so the quotes in it don't end the attribute:
+     *
+     *     src="{{ public_path("img/logo.png") }}"
+     */
+    private const IN_DOUBLE_QUOTES = '(?:[^"{]++|'.self::BLADE_ECHO.'|\{)*+';
+
+    private const IN_SINGLE_QUOTES = '(?:[^\'{]++|'.self::BLADE_ECHO.'|\{)*+';
+
+    /** Stops at the next opening, so a stray `{{` doesn't run into a later echo. */
+    private const BLADE_ECHO = '(?>\{\{(?:(?!\{\{).)*?\}\}|\{!!(?:(?!\{!!).)*?!!\})';
+
+    /** Blade conditionals other than @if that take an @else. */
+    private const OTHER_ELSE_BLOCKS = ['auth', 'guest', 'can', 'cannot', 'canany', 'env', 'production', 'session', 'context', 'hasSection', 'sectionMissing'];
 
     /**
      * Marker stamped into every natively-compiled view (prepended to the
@@ -477,7 +495,10 @@ class NativeTagPrecompiler
         // pattern. Without that exclusion the possessive `*+` would
         // swallow the `/` and the regex would fail to match (where the
         // non-possessive form previously backtracked to release it).
-        $attrs = "((?:[^>\"'\\/]*+(?:\"[^\"]*+\"|'[^']*+')[^>\"'\\/]*+)*+|[^>\"'\\/]*+)";
+        $quoted = '(?:"'.self::IN_DOUBLE_QUOTES.'"|\''.self::IN_SINGLE_QUOTES.'\')';
+        $attrs = '((?:[^>"\'\/]*+'.$quoted.'[^>"\'\/]*+)*+|[^>"\'\/]*+)';
+
+        $this->reportUnreadableTags($value, $attrs);
 
         // 1. Self-closing tags: <native:type attrs />
         $value = preg_replace_callback(
@@ -526,7 +547,9 @@ class NativeTagPrecompiler
             );
         }
 
-        return $this->compileComponentSlots($value);
+        // Slots first: the calls they add go around directives that
+        // compileBlocks() then brackets in turn.
+        return $this->compileBlocks($this->compileComponentSlots($value));
     }
 
     /**
@@ -658,6 +681,182 @@ class NativeTagPrecompiler
     }
 
     /**
+     * Mark each Blade `@if`, `@unless`, `@isset`, `@switch`, loop and
+     * `@include` so the collector gives the whole block one position among
+     * its parent's children, and numbers what it emits within the block (see
+     * NativeElementCollector::openBlock()). An element's id then only
+     * changes when something before it in its own block changes, not when
+     * an `@if` above it starts or stops rendering.
+     *
+     * Runs last, on what the tag passes left, and only touches the
+     * template's text, so a directive inside a compiled tag's attributes is
+     * left as it was.
+     */
+    private function compileBlocks(string $value): string
+    {
+        if (! str_contains($value, '@')) {
+            return $value;
+        }
+
+        // Open blocks, innermost last: [kind, branches so far].
+        $open = [];
+        $out = '';
+
+        foreach (token_get_all($value) as $token) {
+            if (! is_array($token) || $token[0] !== T_INLINE_HTML) {
+                $out .= is_array($token) ? $token[1] : $token;
+
+                continue;
+            }
+
+            // Echoes are PHP, not directives: `{{ '@if(' }}` stays as it is.
+            foreach (preg_split('/(\{\{.*?\}\}|\{!!.*?!!\})/s', $token[1], -1, PREG_SPLIT_DELIM_CAPTURE) as $i => $part) {
+                $out .= $i % 2 === 1 ? $part : $this->compileBlocksIn($part, $open);
+            }
+        }
+
+        return $out;
+    }
+
+    /** @param  list<array{0: string, 1: int}>  $open */
+    private function compileBlocksIn(string $html, array &$open): string
+    {
+        $out = '';
+        $offset = 0;
+
+        while (preg_match('/\B@(@?\w+)([ \t]*)/', $html, $m, PREG_OFFSET_CAPTURE, $offset)) {
+            $start = $m[0][1];
+            $name = $m[1][0];
+            $end = $start + strlen($m[0][0]);
+
+            if ($args = (($html[$end] ?? '') === '(')) {
+                $end = $this->endOfParentheses($html, $end) ?? $end;
+            } else {
+                // Only the name belongs to the directive.
+                $end = $start + 1 + strlen($name);
+            }
+
+            [$before, $after] = $this->blockCalls($name, $args, $open);
+            $out .= substr($html, $offset, $start - $offset).$before.substr($html, $start, $end - $start).$after;
+            $offset = $end;
+        }
+
+        return $out.substr($html, $offset);
+    }
+
+    /**
+     * The collector calls to put before and after one directive.
+     *
+     * @param  list<array{0: string, 1: int}>  $open
+     * @return array{0: string, 1: string}
+     */
+    private function blockCalls(string $name, bool $args, array &$open): array
+    {
+        $C = self::C;
+        $top = $open === [] ? null : $open[count($open) - 1][0];
+        $block = "<?php {$C}::openBlock(); ?>";
+        $close = "<?php {$C}::closeBlock(); ?>";
+
+        switch (true) {
+            case $args && in_array($name, ['if', 'unless', 'isset'], true):
+                $open[] = ['if', 0];
+
+                return [$block, "<?php {$C}::blockSegment(0); ?>"];
+
+            case $top === 'if' && (($name === 'elseif' && $args) || $name === 'else'):
+            case $top === 'switch' && (($name === 'case' && $args) || $name === 'default'):
+                $branch = ++$open[count($open) - 1][1];
+
+                return ['', "<?php {$C}::blockSegment({$branch}); ?>"];
+
+            case $top === 'if' && in_array($name, ['endif', 'endunless', 'endisset'], true):
+            case $top === 'loop' && in_array($name, ['endforeach', 'endfor', 'endwhile', 'endforelse'], true):
+            case $top === 'switch' && $name === 'endswitch':
+                array_pop($open);
+
+                return ['', $close];
+
+            case $args && in_array($name, ['foreach', 'forelse', 'for', 'while'], true):
+                $open[] = ['loop', 0];
+
+                return [$block, "<?php {$C}::blockSegment(); ?>"];
+
+            case $top === 'loop' && $name === 'empty' && ! $args:
+                // @forelse's empty branch.
+                return ['', "<?php {$C}::blockSegment('empty'); ?>"];
+
+            case $args && $name === 'switch':
+                // Nothing may sit between @switch and its first @case, so
+                // the branches are marked after each case instead.
+                $open[] = ['switch', -1];
+
+                return [$block, ''];
+
+            case $args && preg_match('/^(include(If|When|Unless|First)?|each)$/', $name) === 1:
+                return [$block, $close];
+
+                // Blocks with an @else of their own: tracked so their @else isn't
+                // taken for an enclosing @if's.
+            case in_array($name, self::OTHER_ELSE_BLOCKS, true) || ($args && $name === 'empty'):
+                $open[] = [$name, 0];
+
+                return ['', ''];
+
+            case $top !== null && $name === 'end'.$top:
+                array_pop($open);
+
+                return ['', ''];
+        }
+
+        return ['', ''];
+    }
+
+    /**
+     * Offset just past the `)` closing the `(` at $offset, or null if none.
+     *
+     * Picks the same `)` Blade does in BladeCompiler::compileStatements():
+     * the first one where the arguments so far tokenise as PHP with as many
+     * `(` as `)`, ending in that `)`. Strings and comments are tokens of
+     * their own, so a bracket or quote inside one doesn't count.
+     */
+    private function endOfParentheses(string $html, int $offset): ?int
+    {
+        $end = $offset;
+
+        while (($end = strpos($html, ')', $end)) !== false) {
+            $end++;
+
+            if ($this->hasBalancedParentheses(substr($html, $offset, $end - $offset))) {
+                return $end;
+            }
+        }
+
+        return null;
+    }
+
+    /** BladeCompiler::hasEvenNumberOfParentheses(), which is protected. */
+    private function hasBalancedParentheses(string $expression): bool
+    {
+        $tokens = token_get_all('<?php '.$expression);
+
+        if (end($tokens) !== ')') {
+            return false;
+        }
+
+        $depth = 0;
+
+        foreach ($tokens as $token) {
+            if ($token === '(') {
+                $depth++;
+            } elseif ($token === ')') {
+                $depth--;
+            }
+        }
+
+        return $depth === 0;
+    }
+
+    /**
      * Find bare tags in a native view that will not compile to an element,
      * and report the ones that were clearly meant as one: a first-party
      * plugin element that isn't registered, a child component written
@@ -672,8 +871,7 @@ class NativeTagPrecompiler
      */
     private function reportUnknownBareTags(string $value): void
     {
-        // A webview slot is an HTML document; its tags are not elements.
-        $scan = preg_replace('/<\s*(?:native\s*:\s*)?webview\b.*?<\/\s*(?:native\s*:\s*)?webview\s*>/s', '', $value) ?? $value;
+        $scan = $this->withoutWebviews($value);
 
         if (! preg_match_all('/<([a-zA-Z][a-zA-Z0-9]*(?:[-_][a-zA-Z0-9]+)*)(?=[\s\/>])/', $scan, $matches)) {
             return;
@@ -690,8 +888,47 @@ class NativeTagPrecompiler
             return;
         }
 
-        $exception = UnknownElementException::forBareTags($unknown, $this->currentViewPath());
+        $this->fail(UnknownElementException::forBareTags($unknown, $this->currentViewPath()));
+    }
 
+    /**
+     * Find element tags that the passes below can't read, going by the same
+     * pattern for the attributes, and report the first. They would be left as
+     * markup, and dropped like an unknown tag.
+     */
+    private function reportUnreadableTags(string $value, string $attrs): void
+    {
+        $name = 'native\s*:\s*[a-zA-Z0-9\-_]+';
+
+        if ($this->shortFormAlt !== null) {
+            $name .= '|(?:'.$this->shortFormAlt.')(?=[\s\/>])';
+        }
+
+        // A tag that can be read is stepped over whole, with what is in its
+        // attributes.
+        $unreadable = "/<\s*(?:{$name})\s*{$attrs}\s*\/?>(*SKIP)(*FAIL)|<\s*(?:{$name})/s";
+
+        $scan = $this->withoutWebviews($value);
+
+        if (preg_match($unreadable, $scan, $m, PREG_OFFSET_CAPTURE) !== 1) {
+            return;
+        }
+
+        // The events were renamed for the passes. Show them as they were.
+        $source = preg_replace('/(?<=\s)_(?:event-)?(?=[a-zA-Z][\w.-]*=)/', '@', substr($scan, $m[0][1]));
+
+        $this->fail(UnreadableTagException::forTag($source, $this->currentViewPath()));
+    }
+
+    /** A webview slot is an HTML document; its tags are not elements. */
+    private function withoutWebviews(string $value): string
+    {
+        return preg_replace('/<\s*(?:native\s*:\s*)?webview\b.*?<\/\s*(?:native\s*:\s*)?webview\s*>/s', '', $value) ?? $value;
+    }
+
+    /** Stop a debug build. A release build carries on without the element. */
+    private function fail(\RuntimeException $exception): void
+    {
         if (config('app.debug', false)) {
             throw $exception;
         }
@@ -829,12 +1066,15 @@ class NativeTagPrecompiler
             \$__vlTo = (int)(\$__vlAttrs['to'] ?? \$__vlAttrs['window_to'] ?? \$__vlAttrs['windowTo'] ?? \$__vlFrom + 29);
             \$__vlCount = (int)(\$__vlAttrs['count'] ?? 0);
             {$C}::open('virtual_list', \$__vlAttrs);
+            {$C}::openBlock();
             if (\$__vlItem && \$__vlCount > 0) {
                 \$__vlEnd = min(\$__vlTo, \$__vlCount - 1);
                 for (\$__vlI = max(0, \$__vlFrom); \$__vlI <= \$__vlEnd; \$__vlI++) {
+                    {$C}::blockSegment(\$__vlI);
                     view(\$__vlItem, ['index' => \$__vlI])->render();
                 }
             }
+            {$C}::closeBlock();
             {$C}::close(); ?>";
     }
 
@@ -1005,11 +1245,12 @@ class NativeTagPrecompiler
         }
 
         $parts = [];
+        $changes = [];
         $remaining = $rawAttrs;
 
         while (($remaining = ltrim($remaining)) !== '') {
             // Dynamic attribute :name="expr"
-            if (preg_match('/^:([a-zA-Z0-9_\-]+)\s*=\s*"([^"]*)"/s', $remaining, $m)) {
+            if (preg_match('/^:([a-zA-Z0-9_\-]+)\s*=\s*"('.self::IN_DOUBLE_QUOTES.')"/s', $remaining, $m)) {
                 $parts[] = "'".addslashes($m[1])."' => (".$m[2].')';
                 $remaining = substr($remaining, strlen($m[0]));
 
@@ -1017,7 +1258,7 @@ class NativeTagPrecompiler
             }
 
             // Dynamic attribute :name='expr'
-            if (preg_match("/^:([a-zA-Z0-9_\\-]+)\\s*=\\s*'([^']*)'/s", $remaining, $m)) {
+            if (preg_match("/^:([a-zA-Z0-9_\\-]+)\\s*=\\s*'(".self::IN_SINGLE_QUOTES.")'/s", $remaining, $m)) {
                 $parts[] = "'".addslashes($m[1])."' => (".$m[2].')';
                 $remaining = substr($remaining, strlen($m[0]));
 
@@ -1027,7 +1268,10 @@ class NativeTagPrecompiler
             // Static attribute name="value". The name may end in one
             // `.modifier`, as `_doubleTap.zoom` does (an event with a
             // modifier, rewritten in __invoke()).
-            if (preg_match('/^([a-zA-Z0-9_\-]+(?:\.[a-zA-Z][a-zA-Z0-9]*)?)\s*=\s*"([^"]*)"/s', $remaining, $m)) {
+            if (preg_match('/^([a-zA-Z0-9_\-]+(?:\.[a-zA-Z][a-zA-Z0-9]*)?)\s*=\s*"('.self::IN_DOUBLE_QUOTES.')"/s', $remaining, $m)) {
+                if ($m[1] === '_change') {
+                    $changes[count($parts)] = $m[2];
+                }
                 $parts[] = "'".addslashes($m[1])."' => ".$this->compileAttributeValue($m[2]);
                 $remaining = substr($remaining, strlen($m[0]));
 
@@ -1035,7 +1279,10 @@ class NativeTagPrecompiler
             }
 
             // Static attribute name='value'
-            if (preg_match("/^([a-zA-Z0-9_\\-]+(?:\\.[a-zA-Z][a-zA-Z0-9]*)?)\\s*=\\s*'([^']*)'/s", $remaining, $m)) {
+            if (preg_match("/^([a-zA-Z0-9_\\-]+(?:\\.[a-zA-Z][a-zA-Z0-9]*)?)\\s*=\\s*'(".self::IN_SINGLE_QUOTES.")'/s", $remaining, $m)) {
+                if ($m[1] === '_change') {
+                    $changes[count($parts)] = $m[2];
+                }
                 $parts[] = "'".addslashes($m[1])."' => ".$this->compileAttributeValue($m[2]);
                 $remaining = substr($remaining, strlen($m[0]));
 
@@ -1052,6 +1299,28 @@ class NativeTagPrecompiler
 
             // Skip unrecognized character
             $remaining = substr($remaining, 1);
+        }
+
+        // `native:model` (and legacy `@model`) expand to
+        // `_change="__syncProperty('prop')"`, so an authored `@change` on
+        // the same element is a second `_change` key and the later one
+        // would silently win. Fold the pair into one callback instead —
+        // sync the property, then call the handler with the same value
+        // (see NativeComponent::__syncPropertyThen) — so the element still
+        // carries a single change callback id. The handler is quoted at
+        // runtime, after any `{{ }}` inside it has been interpolated.
+        if (count($changes) === 2) {
+            $syncs = preg_grep("/^__syncProperty\\('[^']+'\\)$/", $changes);
+
+            if (count($syncs) === 1) {
+                $syncAt = array_key_first($syncs);
+                $handlerAt = array_key_first(array_diff_key($changes, $syncs));
+                $property = substr($syncs[$syncAt], strlen("__syncProperty('"), -2);
+
+                $parts[$syncAt] = "'_change' => '__syncPropertyThen(\\'".addslashes($property)."\\', '"
+                    .'.var_export((string) '.$this->compileAttributeValue($changes[$handlerAt]).", true).')'";
+                unset($parts[$handlerAt]);
+            }
         }
 
         return '['.implode(', ', $parts).']';

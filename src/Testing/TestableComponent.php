@@ -11,6 +11,7 @@ use Native\Mobile\Edge\NativeDumpException;
 use Native\Mobile\Edge\NativeRouter;
 use Native\Mobile\Edge\NavigationIntent;
 use Native\Mobile\Edge\ScreenGuard;
+use Native\Mobile\Edge\SharedValue;
 use Native\Mobile\Edge\TailwindParser;
 use Native\Mobile\Edge\Transition;
 use Native\Mobile\Events\Screen\ScreenMounted;
@@ -603,6 +604,42 @@ class TestableComponent
         // and no Laravel listener ran. The harness leaves the
         // frame and its count as they were in that case.
         return $this->afterInteraction(render: ! $unheard);
+    }
+
+    /**
+     * Let the motions that have a `finished` callback reach their end, which
+     * runs the callback:
+     *
+     *     $screen->tap('dismiss')->finishMotions()->assertDontSee('Card');
+     *
+     * A motion that a callback starts waits for the next call.
+     */
+    public function finishMotions(): static
+    {
+        $tokens = SharedValue::awaitingFinished();
+
+        Assert::assertNotEmpty($tokens, 'No motion with a `finished` callback is playing.');
+
+        foreach ($tokens as $token) {
+            $this->emitNative(SharedValue::FINISHED_EVENT, ['token' => $token]);
+        }
+
+        return $this;
+    }
+
+    /**
+     * Move a shared value to where a finger, a scroll or a motion would have
+     * brought it, which runs what watches it with `onChange()`:
+     *
+     *     $screen->moveValue($screen->get('drag'), 130)->assertSee('Release to archive');
+     */
+    public function moveValue(SharedValue $value, float $to): static
+    {
+        foreach ($value->moveTo($to) as $token => $changed) {
+            $this->emitNative(SharedValue::CHANGED_EVENT, ['token' => $token, 'value' => $changed]);
+        }
+
+        return $this;
     }
 
     /**
@@ -1878,7 +1915,8 @@ class TestableComponent
 
             foreach ($registry->expressions() as $expression => $id) {
                 if (str_starts_with($expression, $target.'(')
-                    || str_starts_with($expression, "__syncProperty('{$target}'")) {
+                    || str_starts_with($expression, "__syncProperty('{$target}'")
+                    || str_starts_with($expression, "__syncPropertyThen('{$target}'")) {
                     return $id;
                 }
             }

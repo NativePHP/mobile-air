@@ -2,7 +2,9 @@
 
 namespace Native\Mobile\Edge;
 
+use InvalidArgumentException;
 use Native\Mobile\Edge\Elements\Column;
+use Native\Mobile\Edge\Elements\Path;
 use Native\Mobile\Edge\Elements\Refreshable;
 use Native\Mobile\Edge\Elements\Row;
 use Native\Mobile\Edge\Elements\ScrollView;
@@ -61,6 +63,86 @@ class NativeElementCollector
     ];
 
     /**
+     * Attributes read under their camelCase name that may also be written
+     * in kebab-case: `fill-width` for `fillWidth`, `align-items` for
+     * `alignItems`. The precompiler keeps attribute names as written, so
+     * without this the kebab spellings were silently ignored.
+     *
+     * The layout and style keys are what TailwindParser emits and the
+     * shared appliers read; the text keys let an explicit `font-size="30"`
+     * beat a `text-lg` class (Text reads the camel key first, and class
+     * keys are camel). `tintColor` is Image's.
+     */
+    protected const KEBAB_ALIASED_ATTRIBUTES = [
+        // Layout
+        'fillWidth', 'fillHeight', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight',
+        'aspectRatio', 'flexGrow', 'flexShrink', 'flexBasis', 'flexWrap', 'flexDirection',
+        'alignItems', 'alignSelf', 'justifyContent',
+        'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+        'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
+        'safeArea', 'safeAreaTop', 'safeAreaBottom',
+        'positionType', 'positionTop', 'positionRight', 'positionBottom', 'positionLeft',
+        // Style
+        'borderRadius', 'borderWidth', 'borderColor', 'borderStyle',
+        'borderRadiusTopLeft', 'borderRadiusTopRight', 'borderRadiusBottomRight', 'borderRadiusBottomLeft',
+        'gradientFrom', 'gradientVia', 'gradientTo',
+        'glowColor', 'glowRadius', 'glowOpacity', 'glassOpacity',
+        // Text
+        'fontSize', 'fontWeight', 'fontStyle', 'fontFamily', 'lineThrough', 'textTransform',
+        'letterSpacing', 'maxLines', 'textAlign', 'lineHeight', 'lineHeightPx', 'minScale',
+        'contentTransition', 'textOutline',
+        // Image
+        'tintColor',
+    ];
+
+    /**
+     * Attributes that take a `SharedValue` or a `SharedColor` in place of a
+     * number or a colour, with their name on the wire. The transforms and
+     * opacity aren't here: buildAnimationProps() reads those itself.
+     */
+    protected const BOUND_ATTRIBUTES = [
+        'width' => ['width', SharedValue::class],
+        'height' => ['height', SharedValue::class],
+        'borderRadius' => ['border-radius', SharedValue::class],
+        'borderRadiusTopLeft' => ['radius_tl', SharedValue::class],
+        'borderRadiusTopRight' => ['radius_tr', SharedValue::class],
+        'borderRadiusBottomRight' => ['radius_br', SharedValue::class],
+        'borderRadiusBottomLeft' => ['radius_bl', SharedValue::class],
+        'borderWidth' => ['border-width', SharedValue::class],
+        'elevation' => ['elevation', SharedValue::class],
+        'blur' => ['blur', SharedValue::class],
+        'glowRadius' => ['glow_radius', SharedValue::class],
+        'glowOpacity' => ['glow_opacity', SharedValue::class],
+        'glowColor' => ['glow_color', SharedColor::class],
+        'padding' => ['padding', SharedValue::class],
+        'paddingTop' => ['padding-top', SharedValue::class],
+        'paddingRight' => ['padding-right', SharedValue::class],
+        'paddingBottom' => ['padding-bottom', SharedValue::class],
+        'paddingLeft' => ['padding-left', SharedValue::class],
+        'margin' => ['margin', SharedValue::class],
+        'marginTop' => ['margin-top', SharedValue::class],
+        'marginRight' => ['margin-right', SharedValue::class],
+        'marginBottom' => ['margin-bottom', SharedValue::class],
+        'marginLeft' => ['margin-left', SharedValue::class],
+        'gap' => ['gap', SharedValue::class],
+        'fontSize' => ['font_size', SharedValue::class],
+        'letterSpacing' => ['letter_spacing', SharedValue::class],
+        'gradientFrom' => ['gradient_from', SharedColor::class],
+        'gradientVia' => ['gradient_via', SharedColor::class],
+        'gradientTo' => ['gradient_to', SharedColor::class],
+        'bg' => ['bg', SharedColor::class],
+        'color' => ['color', SharedColor::class],
+        'borderColor' => ['border-color', SharedColor::class],
+    ];
+
+    /** One attribute for several, each of which can be given on its own too. */
+    protected const BOUND_SIDES = [
+        'padding' => ['paddingTop' => 'padding-top', 'paddingRight' => 'padding-right', 'paddingBottom' => 'padding-bottom', 'paddingLeft' => 'padding-left'],
+        'margin' => ['marginTop' => 'margin-top', 'marginRight' => 'margin-right', 'marginBottom' => 'margin-bottom', 'marginLeft' => 'margin-left'],
+        'border-radius' => ['borderRadiusTopLeft' => 'radius_tl', 'borderRadiusTopRight' => 'radius_tr', 'borderRadiusBottomRight' => 'radius_br', 'borderRadiusBottomLeft' => 'radius_bl'],
+    ];
+
+    /**
      * Wire prop for each side's border width, keyed to the TailwindParser
      * attribute that sets it. Clockwise from the top, as the renderers walk them.
      */
@@ -84,11 +166,33 @@ class NativeElementCollector
      * The stack holds one entry per currently-open container; the top
      * is the parent path used when hashing the next opened/leaf node.
      * `openStreaming` pushes, `closeStreaming` pops, `leafStreaming`
-     * computes-but-doesn't-push. Empty string at the root means
-     * "unkeyed parent" — children without `native:key` then fall
-     * through to the streaming writer's auto-generated positional id.
+     * computes-but-doesn't-push. A node without `native:key` uses its
+     * position (see $positions) as its path step, so every streamed node
+     * gets an id derived from its path.
      */
     protected static array $keyPathStack = [];
+
+    /** Ids handed out this streaming frame, for collision checks. */
+    protected static array $streamedIds = [];
+
+    /**
+     * Where the next element goes, one cursor per open container with the
+     * root's at index 0. A cursor is a stack of levels, each
+     * `[prefix, next, block, segments]`: the base level numbers the
+     * container's children 0, 1, 2…; openBlock() takes the next number for
+     * a whole Blade `@if`, `@foreach`, `@switch` or child component and
+     * pushes a level that numbers what the block emits as
+     * `<block>:<segment>.<n>`.
+     *
+     * So an element's position, and its id, only depend on what comes
+     * before it in its own block, not on how many elements an earlier
+     * `@if` or loop emitted this frame. Without this, removing one
+     * conditional element gave every later sibling the previous sibling's
+     * id, and the renderers reused that sibling's state for it.
+     *
+     * @var list<list<array{0: string, 1: int, 2: string, 3: int}>>
+     */
+    protected static array $positions = [];
 
     /**
      * Frame-level re-render intervals (ms) collected from `native:poll`
@@ -117,7 +221,7 @@ class NativeElementCollector
     /**
      * Open slot captures, innermost last — see beginComponent().
      *
-     * Each frame: ['level' => int, 'state' => [stack, roots, textFrames]].
+     * Each frame: ['level' => int, 'state' => [stack, roots, textFrames, positions]].
      * `level` is the output-buffer depth its endSlot() runs at, which is
      * how a compiled endSlot() tells its own capture from someone else's.
      */
@@ -205,6 +309,11 @@ class NativeElementCollector
     public static function setStreaming(bool $enabled): void
     {
         static::$streaming = $enabled;
+
+        // Each streaming frame numbers its tree from the root again.
+        static::$keyPathStack = [];
+        static::$positions = [];
+        static::$streamedIds = [];
     }
 
     public static function isStreaming(): bool
@@ -321,6 +430,7 @@ class NativeElementCollector
         }
 
         static::flushSlots();
+        $element->placeAt(static::nextPosition());
 
         if (empty(static::$stack)) {
             static::$roots[] = $element;
@@ -337,7 +447,8 @@ class NativeElementCollector
      */
     public static function capture(\Closure $render): Element
     {
-        return static::wrapRoots(static::captureRoots($render));
+        // Detached: wherever the caller puts it decides its position.
+        return static::wrapRoots(static::captureRoots($render))->placeAt(null);
     }
 
     /**
@@ -350,11 +461,12 @@ class NativeElementCollector
      */
     public static function captureRoots(\Closure $render): array
     {
-        $saved = [static::$stack, static::$roots, static::$textFrames, static::$keyPathStack];
+        $saved = [static::$stack, static::$roots, static::$textFrames, static::$keyPathStack, static::$positions];
         static::$stack = [];
         static::$roots = [];
         static::$textFrames = [];
         static::$keyPathStack = [];
+        static::$positions = [];
 
         // Slot captures belong to the tree they were opened in. The
         // detached render gets a clean set, and a render that throws
@@ -370,7 +482,7 @@ class NativeElementCollector
 
             return array_values(static::$roots);
         } finally {
-            [static::$stack, static::$roots, static::$textFrames, static::$keyPathStack] = $saved;
+            [static::$stack, static::$roots, static::$textFrames, static::$keyPathStack, static::$positions] = $saved;
             [static::$slotFrames, static::$slotComponents, static::$slots, static::$echoableSlots] = $savedSlots;
         }
     }
@@ -399,7 +511,15 @@ class NativeElementCollector
             );
         }
 
-        static::$owner->mountChildComponent($tag, $attrs);
+        // One position for the whole child, so a child that renders more or
+        // fewer elements this frame doesn't move its parent's later children.
+        static::openBlock();
+
+        try {
+            static::$owner->mountChildComponent($tag, $attrs);
+        } finally {
+            static::closeBlock();
+        }
     }
 
     /**
@@ -420,16 +540,11 @@ class NativeElementCollector
      * derive the {nodeId, myKeyPath} pair to publish.
      *
      * Returns [id, myKeyPath]:
-     *   - id = 0           → no key set; let the C streaming writer
-     *                        auto-generate (legacy positional id).
-     *   - id = u32 hash    → caller passes this as the `$id` argument
-     *                        to nphp_node_open/_leaf to override the
-     *                        auto-id.
-     *   - myKeyPath = string for the depth-stack (the parent path of
-     *                 this node's children). Inherits the parent path
-     *                 when no `native:key` is set, so a keyed
-     *                 great-grandparent still informs descendants
-     *                 that *do* key themselves.
+     *   - id = u32 hash of myKeyPath, which the caller passes as the
+     *          `$id` argument to nphp_node_open/_leaf. The same tree gives
+     *          the same ids as the Element-tree path (Element::toArray()).
+     *   - myKeyPath = see Element::childKeyPath(). Containers push it as
+     *                 the parent path of their children.
      *
      * Mutates `$attrs` to strip the `native:key` entry so it doesn't
      * leak into props/layout/style downstream.
@@ -444,42 +559,248 @@ class NativeElementCollector
         // rejects ':' in names, so NativeTagPrecompiler renames it). Accept the
         // raw colon form too for the programmatic/streaming paths.
         $key = $attrs['native-key'] ?? $attrs['native:key'] ?? null;
-        if ($key === null) {
-            return [0, $parentPath];
+        unset($attrs['native-key'], $attrs['native:key']);
+
+        // Take the position even for a keyed node, as the Element-tree path
+        // does, so a key doesn't renumber the siblings after it.
+        $position = static::nextPosition();
+        $myKeyPath = Element::childKeyPath($parentPath, $key !== null ? (string) $key : null, $position);
+
+        return [Element::deriveNodeIdFromKeyPath($myKeyPath, static::$streamedIds), $myKeyPath];
+    }
+
+    // ── Positions ─────────────────────────────────────
+
+    /** The next position in the innermost open container or block. */
+    protected static function nextPosition(): string
+    {
+        if (static::$positions === []) {
+            static::$positions = [[['', 0, '', 0]]];
         }
 
-        unset($attrs['native-key'], $attrs['native:key']);
-        $myKeyPath = $parentPath.'/'.((string) $key);
+        $cursor = count(static::$positions) - 1;
+        $level = count(static::$positions[$cursor]) - 1;
 
-        return [Element::fnv1a32($myKeyPath), $myKeyPath];
+        return static::$positions[$cursor][$level][0].(static::$positions[$cursor][$level][1]++);
+    }
+
+    /** Number the children of a container that just opened from 0. */
+    protected static function enterContainer(): void
+    {
+        static::$positions[] = [['', 0, '', 0]];
+    }
+
+    protected static function exitContainer(): void
+    {
+        array_pop(static::$positions);
+    }
+
+    /**
+     * Start a block that takes one position whatever it emits: a Blade
+     * `@if`, `@unless`, `@foreach`, `@forelse`, `@for`, `@while` or
+     * `@switch` (the precompiler emits these calls around them), or a
+     * child component.
+     *
+     * Blocks inside a `<text>` are left out: its runs are emitted when the
+     * outermost text closes, after the block has already ended.
+     */
+    public static function openBlock(): void
+    {
+        if (static::$textFrames !== []) {
+            return;
+        }
+
+        // A slot echoed just before the block is placed, and numbered, first.
+        static::flushSlots();
+
+        $block = static::nextPosition();
+        static::$positions[count(static::$positions) - 1][] = [$block.':0.', 0, $block, 0];
+    }
+
+    /**
+     * Number what follows in the current block as a new segment: a branch
+     * of an `@if` or `@switch` (a fixed number, so each branch keeps its own
+     * ids) or the next loop iteration (null counts them).
+     */
+    public static function blockSegment(int|string|null $segment = null): void
+    {
+        $cursor = count(static::$positions) - 1;
+        $level = $cursor < 0 ? 0 : count(static::$positions[$cursor]) - 1;
+
+        if (static::$textFrames !== [] || $level === 0) {
+            return;
+        }
+
+        // A slot echoed at the end of the last loop iteration belongs to it.
+        static::flushSlots();
+
+        $current = &static::$positions[$cursor][$level];
+        $segment ??= $current[3]++;
+        $current[0] = $current[2].':'.$segment.'.';
+        $current[1] = 0;
+    }
+
+    public static function closeBlock(): void
+    {
+        $cursor = count(static::$positions) - 1;
+
+        if (static::$textFrames !== [] || $cursor < 0 || count(static::$positions[$cursor]) < 2) {
+            return;
+        }
+
+        // A slot echoed as the last thing in the block belongs to it.
+        static::flushSlots();
+
+        array_pop(static::$positions[$cursor]);
     }
 
     // ── Streaming methods (write directly to C) ──────
 
+    /**
+     * Give every kebab-case spelling in KEBAB_ALIASED_ATTRIBUTES its camelCase
+     * key, unless the camelCase key was written too. The kebab key stays, so
+     * an element that reads it directly still sees it.
+     */
+    public static function normalizeAttributeNames(array $attrs): array
+    {
+        foreach (self::KEBAB_ALIASED_ATTRIBUTES as $camel) {
+            $kebab = strtolower(preg_replace('/[A-Z]/', '-$0', $camel));
+
+            if (array_key_exists($kebab, $attrs) && ! array_key_exists($camel, $attrs)) {
+                $attrs[$camel] = $attrs[$kebab];
+            }
+        }
+
+        return $attrs;
+    }
+
+    /**
+     * Normalize attribute names, then fold `class` in under them: what the
+     * classes set is the base, and an attribute written on the tag wins.
+     */
+    public static function resolveAttributes(array $attrs): array
+    {
+        $attrs = static::bindValues(static::normalizeAttributeNames($attrs));
+
+        if (! isset($attrs['class'])) {
+            return static::settleBindings($attrs);
+        }
+
+        $classAttrs = TailwindParser::parse($attrs['class']);
+        unset($attrs['class']);
+
+        if ($attrs === []) {
+            return $classAttrs;
+        }
+
+        // A `:dark` array merges per key onto the class's dark companions
+        // (e.g. `dark.bg` from `bg-theme-*`): its own keys win, the rest
+        // survive instead of being replaced wholesale.
+        if (is_array($classAttrs['dark'] ?? null) && is_array($attrs['dark'] ?? null)) {
+            $attrs['dark'] = array_merge($classAttrs['dark'], $attrs['dark']);
+        }
+
+        return static::settleBindings(array_merge($classAttrs, $attrs));
+    }
+
+    /**
+     * What a binding means along with the classes: `:padding` is for the
+     * sides that have none of their own, and `:gradient-from` for the start
+     * of the gradient the classes describe.
+     */
+    protected static function settleBindings(array $attrs): array
+    {
+        foreach (self::BOUND_SIDES as $wire => $sides) {
+            $binding = $attrs['_bound'][$wire.'_sv'] ?? null;
+            // One radius for all four corners has a shape of its own.
+            if ($binding === null || ($wire === 'border-radius' && array_intersect_key($attrs, $sides) === [])) {
+                continue;
+            }
+
+            unset($attrs['_bound'][$wire.'_sv']);
+            foreach ($sides as $side => $prop) {
+                if (! isset($attrs[$side])) {
+                    $attrs['_bound'][$prop.'_sv'] = $binding;
+                }
+            }
+        }
+
+        foreach (['gradientFrom' => 'from', 'gradientVia' => 'via', 'gradientTo' => 'to'] as $attribute => $stop) {
+            if (isset($attrs[$attribute])) {
+                $attrs['gradient'] = (array) ($attrs['gradient'] ?? []);
+                // The colour a binding is at is written the way native reads it already.
+                $attrs['gradient'][$stop] = isset($attrs['_bound']["gradient_{$stop}_sv"])
+                    ? $attrs[$attribute]
+                    : sprintf('#%08X', SharedColor::parse($attrs[$attribute]));
+                unset($attrs['gradient']['dark'.ucfirst($stop)]);
+            }
+        }
+
+        return $attrs;
+    }
+
+    /**
+     * Put the current number or colour in the place of each bound attribute,
+     * so everything that reads it carries on as if it was written out, and
+     * keep the binding itself for buildAnimationProps().
+     */
+    protected static function bindValues(array $attrs): array
+    {
+        $text = $attrs['text'] ?? null;
+        if ($text instanceof SharedValue) {
+            $text = $text->text();
+        }
+        if ($text instanceof SharedText) {
+            $attrs['text'] = $text->value();
+            $attrs['_bound'] = $text->props();
+        }
+
+        foreach (self::BOUND_ATTRIBUTES as $attribute => [$wire, $class]) {
+            $value = $attrs[$attribute] ?? null;
+
+            if (! $value instanceof SharedValue && ! $value instanceof SharedColor) {
+                continue;
+            }
+
+            if (! $value instanceof $class) {
+                throw new InvalidArgumentException($class === SharedColor::class
+                    ? "`{$wire}` takes a colour. Make one from the value with interpolateColors()."
+                    : "`{$wire}` takes a number, not a colour.");
+            }
+
+            // A size of 0 means no size was set to both renderers, which
+            // would lay the element out at its content's size.
+            $attrs[$attribute] = in_array($attribute, ['width', 'height'], true)
+                ? max(0.01, $value->value())
+                : $value->value();
+            $attrs['_bound'][$wire.'_sv'] = (string) $value;
+        }
+
+        return $attrs;
+    }
+
     public static function openStreaming(string $type, array $attrs): void
     {
-        if (isset($attrs['class'])) {
-            $classAttrs = TailwindParser::parse($attrs['class']);
-            $attrs = array_merge($classAttrs, $attrs);
-            unset($attrs['class']);
-        }
+        $attrs = static::resolveAttributes($attrs);
 
         [$nodeId, $myKeyPath] = static::resolveStreamingKey($attrs);
         static::$keyPathStack[] = $myKeyPath;
+        static::enterContainer();
 
         $builtinTypes = ['column', 'row', 'stack', 'scroll_view', 'pressable', 'canvas'];
 
         if (in_array($type, $builtinTypes, true)) {
             $layout = static::buildLayoutArray($attrs);
             $style = static::buildStyleArray($attrs);
-            $props = static::buildDarkProps($attrs)
-                + static::buildGradientProps($attrs)
+            $props = (isset($attrs['dark']) ? static::buildDarkProps($attrs) : [])
+                + (isset($attrs['gradient']) ? static::buildGradientProps($attrs) : [])
                 + static::buildCornerRadiusProps($attrs)
                 + static::buildBorderProps($attrs)
                 + static::buildAnimationProps($attrs)
                 + static::buildHeroProps($attrs)
                 + static::buildLayoutAnimationProps($attrs)
-                + static::buildVariantProps($attrs, fn () => static::makeElement($type));
+                + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
+            $props += static::streamingBuiltinProps($type, $attrs);
             $onPress = static::resolveOnPress($attrs);
             $onLongPress = static::resolveOnLongPress($attrs);
 
@@ -497,8 +818,13 @@ class NativeElementCollector
             }
 
             // ScrollView needs overflow: scroll so the flex layout doesn't constrain children
-            if ($type === 'scroll_view' && ! isset($layout['overflow'])) {
+            if ($type === 'scroll_view') {
                 $layout['overflow'] = 2;
+            }
+            // A horizontal scroll view lays its children out in a row, as
+            // ScrollView::horizontal() does on the default path.
+            if ($type === 'scroll_view' && ($props['axis'] ?? null) === 'horizontal' && ! isset($layout['flex_direction'])) {
+                $layout['flex_direction'] = 1;
             }
 
             nphp_node_open(
@@ -522,15 +848,13 @@ class NativeElementCollector
             static::applyStyle($element, $attrs);
             static::applyCallbacks($element, $attrs);
             static::applyElementProps($element, $attrs);
+            static::applySharedProps($element, $attrs);
 
             $layout = $element->getLayout();
             $style = $element->getStyle();
             $props = $element->getResolvedProps(static::$callbacks);
-            $darkProps = static::buildDarkProps($attrs)
-                + static::buildGradientProps($attrs)
-                + static::buildCornerRadiusProps($attrs)
-                + static::buildBorderProps($attrs)
-                + static::buildVariantProps($attrs, fn () => static::makeElement($type));
+            $darkProps = (isset($attrs['dark']) ? static::buildDarkProps($attrs) : [])
+                + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
             if (! empty($darkProps)) {
                 $props = array_merge($props ?? [], $darkProps);
             }
@@ -549,20 +873,46 @@ class NativeElementCollector
         }
     }
 
+    /**
+     * Props the streaming builtin path has to add itself, because it never
+     * builds an Element: accessibility on every type, and on a scroll view
+     * the axis, indicator, auto-scroll and anchor props the default path
+     * gets from applyElementProps() / applyStyle().
+     */
+    protected static function streamingBuiltinProps(string $type, array $attrs): array
+    {
+        $props = [];
+
+        if (isset($attrs['a11y-label']) || isset($attrs['a11yLabel'])) {
+            $props['a11y_label'] = (string) ($attrs['a11y-label'] ?? $attrs['a11yLabel']);
+        }
+        if (isset($attrs['a11y-hint']) || isset($attrs['a11yHint'])) {
+            $props['a11y_hint'] = (string) ($attrs['a11y-hint'] ?? $attrs['a11yHint']);
+        }
+
+        if ($type === 'scroll_view') {
+            $scrollView = ScrollView::make();
+            static::applyElementProps($scrollView, $attrs);
+            if (isset($attrs['scroll-anchor'])) {
+                $scrollView->setProp('scroll_anchor', (string) $attrs['scroll-anchor']);
+            }
+            $props += $scrollView->getResolvedProps(static::$callbacks ?? new CallbackRegistry);
+        }
+
+        return $props;
+    }
+
     public static function closeStreaming(): void
     {
         nphp_node_close();
         // Phase 1 — pop the matching key-path entry pushed by openStreaming.
         array_pop(static::$keyPathStack);
+        static::exitContainer();
     }
 
     public static function leafStreaming(string $type, array $attrs): void
     {
-        if (isset($attrs['class'])) {
-            $classAttrs = TailwindParser::parse($attrs['class']);
-            $attrs = array_merge($classAttrs, $attrs);
-            unset($attrs['class']);
-        }
+        $attrs = static::resolveAttributes($attrs);
 
         // Phase 1 — leaves derive an id from `native:key` but don't
         // push onto the path stack (no children to inherit it).
@@ -573,14 +923,15 @@ class NativeElementCollector
         if (in_array($type, $builtinTypes, true)) {
             $layout = static::buildLayoutArray($attrs);
             $style = static::buildStyleArray($attrs);
-            $props = static::buildDarkProps($attrs)
-                + static::buildGradientProps($attrs)
+            $props = (isset($attrs['dark']) ? static::buildDarkProps($attrs) : [])
+                + (isset($attrs['gradient']) ? static::buildGradientProps($attrs) : [])
                 + static::buildCornerRadiusProps($attrs)
                 + static::buildBorderProps($attrs)
                 + static::buildAnimationProps($attrs)
                 + static::buildHeroProps($attrs)
                 + static::buildLayoutAnimationProps($attrs)
-                + static::buildVariantProps($attrs, fn () => static::makeElement($type));
+                + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
+            $props += static::streamingBuiltinProps($type, $attrs);
             $onPress = static::resolveOnPress($attrs);
             $onLongPress = static::resolveOnLongPress($attrs);
 
@@ -618,15 +969,13 @@ class NativeElementCollector
             static::applyStyle($element, $attrs);
             static::applyCallbacks($element, $attrs);
             static::applyElementProps($element, $attrs);
+            static::applySharedProps($element, $attrs);
 
             $layout = $element->getLayout();
             $style = $element->getStyle();
             $props = $element->getResolvedProps(static::$callbacks);
-            $darkProps = static::buildDarkProps($attrs)
-                + static::buildGradientProps($attrs)
-                + static::buildCornerRadiusProps($attrs)
-                + static::buildBorderProps($attrs)
-                + static::buildVariantProps($attrs, fn () => static::makeElement($type));
+            $darkProps = (isset($attrs['dark']) ? static::buildDarkProps($attrs) : [])
+                + (isset($attrs['variants']) ? static::buildVariantProps($attrs, fn () => static::makeElement($type)) : []);
             if (! empty($darkProps)) {
                 $props = array_merge($props ?? [], $darkProps);
             }
@@ -776,6 +1125,9 @@ class NativeElementCollector
         if (isset($attrs['positionType'])) {
             $layout['position_type'] = (int) $attrs['positionType'];
         }
+        if (is_int($attrs['overflow'] ?? null)) {
+            $layout['overflow'] = $attrs['overflow'];
+        }
         if (isset($attrs['positionTop']) || isset($attrs['positionRight'])
             || isset($attrs['positionBottom']) || isset($attrs['positionLeft'])) {
             // [top, right, bottom, left] — same order as Element::insets()
@@ -856,11 +1208,26 @@ class NativeElementCollector
      *   - `animate-easing`   (string: linear / ease-in / ease-out / ease-in-out)
      *   - `translate-x` / `translate-y` (points, offset from layout position)
      *   - `scale`            (uniform scale factor, 1.0 = identity)
+     *   - `scale-x` / `scale-y` (on one axis, on top of `scale`)
      *   - `rotate`           (degrees)
+     *   - `rotate-x` / `rotate-y` (degrees around that axis, with depth: at a
+     *     positive angle the top, or the right side, turns away)
+     *   - `skew-x` / `skew-y` (degrees it leans over: along the x axis, or
+     *     the y axis)
+     *   - `perspective`      (how far away the eye is, in points, for
+     *     `rotate-x` and `rotate-y`: closer is deeper)
+     *   - `transform-origin` (what it scales and turns around: `top-left`,
+     *     `bottom` and so on, or `[x, y]` from 0 to 1; by default its centre)
+     *   - `scroll-x` / `scroll-y` (a `SharedValue` that follows the scroll
+     *     position of a scroll view, list or grid, and scrolls it when PHP
+     *     moves the value)
+     *   - `measure-width` / `measure-height` / `measure-x` / `measure-y` (a
+     *     `SharedValue` that follows the element's own size, without its
+     *     transforms, or its place on the screen)
      */
-    public static function buildAnimationProps(array $attrs): array
+    public static function buildAnimationProps(array $attrs, ?Element $element = null): array
     {
-        $props = [];
+        $props = ($attrs['_bound'] ?? []) + static::buildPresenceProps($attrs, $element);
 
         if (isset($attrs['animate-duration'])) {
             $props['animate-duration'] = (float) $attrs['animate-duration'];
@@ -883,11 +1250,26 @@ class NativeElementCollector
         // SharedValue, write both the initial value (for static
         // fallback) AND a companion `{key}_sv` string that the native
         // renderer parses to subscribe to live updates.
-        foreach (['translate-x', 'translate-y', 'scale', 'rotate'] as $key) {
+        // What a scrolling element writes its position to.
+        foreach (['scroll-x' => 'scroll_x', 'scroll-y' => 'scroll_y'] as $key => $prop) {
+            if (($attrs[$key] ?? null) instanceof SharedValue) {
+                $props[$prop] = $attrs[$key]->drivenId($key);
+            }
+        }
+        // What the element's own size and place are written to.
+        foreach (['measure-width', 'measure-height', 'measure-x', 'measure-y'] as $key) {
+            if (($attrs[$key] ?? null) instanceof SharedValue) {
+                $props[str_replace('-', '_', $key)] = $attrs[$key]->drivenId($key);
+            }
+        }
+        foreach (['translate-x', 'translate-y', 'scale', 'scale-x', 'scale-y', 'rotate', 'rotate-x', 'rotate-y', 'skew-x', 'skew-y'] as $key) {
             if (! isset($attrs[$key])) {
                 continue;
             }
             $value = $attrs[$key];
+            if ($value instanceof SharedColor) {
+                throw new InvalidArgumentException("`{$key}` takes a number, not a colour.");
+            }
             if ($value instanceof SharedValue) {
                 $props[$key] = $value->value();         // initial / current snapshot
                 $props[$key.'_sv'] = (string) $value;   // wire-encoded binding
@@ -896,12 +1278,23 @@ class NativeElementCollector
             }
         }
 
+        if (isset($attrs['perspective'])) {
+            $props['perspective'] = max(1.0, (float) $attrs['perspective']);
+        }
+
+        if (isset($attrs['transform-origin'])) {
+            [$props['origin-x'], $props['origin-y']] = self::transformOrigin($attrs['transform-origin']);
+        }
+
         // Opacity is normally a Style prop, but when it's bound to a
         // SharedValue we route the binding through the prop bag here
         // (and `buildStyleArray` zeroes out style.opacity so it's a
         // no-op there). `NodeAnimationModifier` checks `opacity_sv`
-        // and reads it from the store.
+        // and reads it from the store. The snapshot goes along as for the
+        // transforms, so a value that starts at 0 isn't drawn at full
+        // opacity until something moves it.
         if (isset($attrs['opacity']) && $attrs['opacity'] instanceof SharedValue) {
+            $props['opacity'] = $attrs['opacity']->value();
             $props['opacity_sv'] = (string) $attrs['opacity'];
         }
 
@@ -921,17 +1314,141 @@ class NativeElementCollector
         return $props;
     }
 
+    /** @return array{float, float} as parts of the width and the height, from the top left */
+    private static function transformOrigin(mixed $origin): array
+    {
+        if (is_array($origin) && count($origin) === 2 && count(array_filter($origin, is_numeric(...))) === 2) {
+            return array_map(floatval(...), array_values($origin));
+        }
+
+        $sides = is_string($origin) ? preg_split('/[\s-]+/', strtolower(trim($origin))) : [''];
+
+        if (array_diff($sides, ['top', 'bottom', 'left', 'right', 'center']) !== []) {
+            throw new InvalidArgumentException('`transform-origin` takes a side or a corner, such as `top-left`, or `[x, y]` from 0 to 1.');
+        }
+
+        $along = fn (string $start, string $end): float => match (true) {
+            in_array($start, $sides, true) => 0.0,
+            in_array($end, $sides, true) => 1.0,
+            default => 0.5,
+        };
+
+        return [$along('left', 'right'), $along('top', 'bottom')];
+    }
+
+    /**
+     * `enter` and `exit`: how an element comes in when it is added, on a new
+     * screen too, and goes out when it is removed from its container.
+     *
+     *     <native:column enter="fade-up" exit="slide-left" :native:key="$id">
+     *
+     * `fade-*` moves a little while it fades, `slide-*` moves by the
+     * element's own size; both name the way it moves. An array says how it
+     * looks before it comes in, or once it has gone:
+     *
+     *     :enter="['opacity' => 0, 'translate-y' => '50%', 'rotate' => -8]"
+     *
+     * or how it looks along the way, by the percentage of the time:
+     *
+     *     :enter="[0 => ['scale' => 0], 60 => ['scale' => 1.15]]"
+     *
+     * `enter-duration`, `enter-delay` and `exit-duration` are in
+     * milliseconds, `enter-easing` and `exit-easing` take what
+     * `Motion::timing()` does, and `stagger` on the container is how much
+     * later each of its children comes in than the one before. With
+     * `skip-enter` on a container, what is in it from the start is just
+     * there. Other elements jump to their new places unless the container has
+     * `animate-layout`.
+     */
+    public static function buildPresenceProps(array $attrs, ?Element $element = null): array
+    {
+        $props = [];
+
+        foreach (['enter', 'exit'] as $key) {
+            $effect = $attrs[$key] ?? null;
+
+            if ($effect === null || $effect === '' || $effect === false || $effect === 'none' || $effect === []) {
+                continue;
+            }
+
+            if (! Presence::knows($effect)) {
+                // An element of a plugin or the app may have an `enter` of its own.
+                if ($element !== null && ! str_starts_with($element::class, 'Native\\Mobile\\Edge\\Elements\\')) {
+                    continue;
+                }
+
+                throw new InvalidArgumentException("Unknown {$key} effect [".(is_string($effect) ? $effect : get_debug_type($effect)).']. Use one of: '.implode(', ', Presence::effects()).', or an array of what it looks like.');
+            }
+
+            $props += Presence::props($key, $effect, $attrs["{$key}-duration"] ?? null, $attrs["{$key}-easing"] ?? null);
+        }
+
+        foreach (['enter-delay', 'stagger'] as $key) {
+            if (isset($attrs[$key])) {
+                $props[str_replace('-', '_', $key)] = max(0.0, (float) $attrs[$key]);
+            }
+        }
+
+        if (isset($attrs['skip-enter']) && static::truthy($attrs['skip-enter'])) {
+            $props['skip_enter'] = true;
+        }
+
+        // The place this is built for every element, so the callback of
+        // `@entered` goes along with what it waits for.
+        if (isset($attrs['_entered'], $props['enter']) && static::$callbacks) {
+            $props['on_entered'] = static::$callbacks->register($attrs['_entered']);
+        }
+
+        return $props;
+    }
+
     /**
      * `animate-layout`: animate a container's children between frames (keyed
      * children slide to their new place, new ones fade in, removed ones fade
      * out). Bare `animate-layout` is true; `false` / `"false"` / `"0"` leave
      * the prop off, so the wire is unchanged unless a container opts in.
+     *
+     * They slide with a spring, or with `layout-duration` (300 ms by default)
+     * and `layout-easing`, which takes what `Motion::timing()` does.
+     * `layout-delay` waits first. All in milliseconds.
      */
     public static function buildLayoutAnimationProps(array $attrs): array
     {
         $value = $attrs['animate-layout'] ?? $attrs['animateLayout'] ?? null;
 
-        return $value !== null && static::truthy($value) ? ['animate_layout' => true] : [];
+        if ($value === null || ! static::truthy($value)) {
+            return [];
+        }
+
+        $duration = $attrs['layout-duration'] ?? null;
+
+        return static::layoutAnimation(
+            $duration === null ? null : (int) $duration,
+            $attrs['layout-easing'] ?? null,
+            (int) ($attrs['layout-delay'] ?? 0),
+        );
+    }
+
+    /**
+     * @internal
+     *
+     * @param  string|array<array-key, mixed>|\Closure|null  $easing
+     * @return array{animate_layout: true, layout_duration?: float, layout_easing?: string, layout_delay?: float}
+     */
+    public static function layoutAnimation(?int $ms, string|array|\Closure|null $easing, int $delay): array
+    {
+        $props = ['animate_layout' => true];
+
+        if ($ms !== null || $easing !== null) {
+            $props['layout_duration'] = max(0.0, (float) ($ms ?? 300));
+            $props['layout_easing'] = json_encode(Easing::resolve($easing ?? 'ease-in-out'), JSON_THROW_ON_ERROR);
+        }
+
+        if ($delay > 0) {
+            $props['layout_delay'] = (float) $delay;
+        }
+
+        return $props;
     }
 
     /**
@@ -1053,30 +1570,21 @@ class NativeElementCollector
      */
     public static function buildCornerRadiusProps(array $attrs): array
     {
-        $corners = [
-            'radius_tl' => 'borderRadiusTopLeft',
-            'radius_tr' => 'borderRadiusTopRight',
-            'radius_br' => 'borderRadiusBottomRight',
-            'radius_bl' => 'borderRadiusBottomLeft',
-        ];
-
-        $authored = array_filter(
-            $corners,
-            fn (string $attr): bool => isset($attrs[$attr])
-        );
-
-        if ($authored === []) {
+        if (! isset($attrs['borderRadiusTopLeft'])
+            && ! isset($attrs['borderRadiusTopRight'])
+            && ! isset($attrs['borderRadiusBottomRight'])
+            && ! isset($attrs['borderRadiusBottomLeft'])) {
             return [];
         }
 
         $uniform = isset($attrs['borderRadius']) ? (float) $attrs['borderRadius'] : 0.0;
 
-        $props = [];
-        foreach ($corners as $prop => $attr) {
-            $props[$prop] = isset($attrs[$attr]) ? (float) $attrs[$attr] : $uniform;
-        }
-
-        return $props;
+        return [
+            'radius_tl' => isset($attrs['borderRadiusTopLeft']) ? (float) $attrs['borderRadiusTopLeft'] : $uniform,
+            'radius_tr' => isset($attrs['borderRadiusTopRight']) ? (float) $attrs['borderRadiusTopRight'] : $uniform,
+            'radius_br' => isset($attrs['borderRadiusBottomRight']) ? (float) $attrs['borderRadiusBottomRight'] : $uniform,
+            'radius_bl' => isset($attrs['borderRadiusBottomLeft']) ? (float) $attrs['borderRadiusBottomLeft'] : $uniform,
+        ];
     }
 
     /**
@@ -1366,7 +1874,9 @@ class NativeElementCollector
         }
 
         $element = static::createElement($type, $attrs);
+        $element->placeAt(static::nextPosition());
         static::$stack[] = $element;
+        static::enterContainer();
     }
 
     /**
@@ -1434,6 +1944,7 @@ class NativeElementCollector
         }
 
         $element = array_pop(static::$stack);
+        static::exitContainer();
 
         if (empty(static::$stack)) {
             static::$roots[] = $element;
@@ -1464,6 +1975,7 @@ class NativeElementCollector
         }
 
         $element = static::createElement($type, $attrs);
+        $element->placeAt(static::nextPosition());
 
         if (empty(static::$stack)) {
             static::$roots[] = $element;
@@ -1571,6 +2083,12 @@ class NativeElementCollector
      */
     public static function textLeaf(array $attrs): void
     {
+        if (empty(static::$textFrames)) {
+            static::leaf('text', static::applyAttributeWhitespace($attrs, static::whitespaceMode($attrs)));
+
+            return;
+        }
+
         static::textOpen($attrs);
         static::textClose();
     }
@@ -1600,11 +2118,11 @@ class NativeElementCollector
      */
     protected static function whitespaceMode(array $attrs): ?string
     {
-        if (! is_string($attrs['class'] ?? null)) {
+        if (! is_string($class = $attrs['class'] ?? null) || ! str_contains($class, 'whitespace-')) {
             return null;
         }
 
-        return TailwindParser::parse($attrs['class'])['whitespace'] ?? null;
+        return TailwindParser::parse($class)['whitespace'] ?? null;
     }
 
     /**
@@ -1646,7 +2164,9 @@ class NativeElementCollector
         return match ($mode ?? static::DEFAULT_WHITESPACE) {
             'pre-wrap' => $text,
             'pre-line' => static::collapsePreLine($text),
-            default => preg_replace('/\s+/', ' ', $text),
+            default => (! str_contains($text, '  ') && strpbrk($text, "\r\n\t\f\v") === false)
+                ? $text
+                : preg_replace('/\s+/', ' ', $text),
         };
     }
 
@@ -1667,11 +2187,21 @@ class NativeElementCollector
      */
     protected static function applyWhitespace(string $text, ?string $mode): string
     {
-        return match ($mode ?? static::DEFAULT_WHITESPACE) {
-            'pre-wrap' => $text,
-            'pre-line' => trim(static::collapsePreLine($text)),
-            default => preg_replace('/\s+/', ' ', trim($text)),
-        };
+        $resolvedMode = $mode ?? static::DEFAULT_WHITESPACE;
+
+        if ($resolvedMode === 'pre-wrap') {
+            return $text;
+        }
+
+        if ($resolvedMode === 'pre-line') {
+            return trim(static::collapsePreLine($text));
+        }
+
+        $trimmed = trim($text);
+
+        return (! str_contains($trimmed, '  ') && strpbrk($trimmed, "\r\n\t\f\v") === false)
+            ? $trimmed
+            : preg_replace('/\s+/', ' ', $trimmed);
     }
 
     /** Flush the currently-buffered raw text as a run of the top frame. */
@@ -1695,7 +2225,14 @@ class NativeElementCollector
      */
     protected static function normalizeRunText(string $raw, ?string $mode = null): string
     {
-        $text = html_entity_decode(strip_tags($raw), ENT_QUOTES, 'UTF-8');
+        if ($raw === '') {
+            return '';
+        }
+
+        $text = str_contains($raw, '<') ? strip_tags($raw) : $raw;
+        if (str_contains($text, '&')) {
+            $text = html_entity_decode($text, ENT_QUOTES, 'UTF-8');
+        }
 
         // Under the default collapse a purely-whitespace raw segment is
         // template formatting rather than content, so it drops before
@@ -1715,7 +2252,14 @@ class NativeElementCollector
      */
     protected static function normalizeLeafText(string $raw, ?string $mode = null): string
     {
-        $text = html_entity_decode(strip_tags($raw), ENT_QUOTES, 'UTF-8');
+        if ($raw === '') {
+            return '';
+        }
+
+        $text = str_contains($raw, '<') ? strip_tags($raw) : $raw;
+        if (str_contains($text, '&')) {
+            $text = html_entity_decode($text, ENT_QUOTES, 'UTF-8');
+        }
 
         if (trim($text) === '') {
             return '';
@@ -1824,7 +2368,7 @@ class NativeElementCollector
 
         array_pop(static::$slotFrames);
         $captured = static::$roots;
-        [static::$stack, static::$roots, static::$textFrames] = $frame['state'];
+        [static::$stack, static::$roots, static::$textFrames, static::$positions] = $frame['state'];
 
         $component = array_key_last(static::$slotComponents);
         $marker = '';
@@ -1920,12 +2464,13 @@ class NativeElementCollector
     {
         static::$slotFrames[] = [
             'level' => $level,
-            'state' => [static::$stack, static::$roots, static::$textFrames],
+            'state' => [static::$stack, static::$roots, static::$textFrames, static::$positions],
         ];
 
         static::$stack = [];
         static::$roots = [];
         static::$textFrames = [];
+        static::$positions = [];
     }
 
     /** Place the slot behind each marker in $content and strip the markers. */
@@ -1951,8 +2496,13 @@ class NativeElementCollector
         static::$slots[$id] = [];
         unset(static::$echoableSlots[$id]);
 
+        // One position for the whole slot, like a block, so a slot with more
+        // or fewer elements this frame doesn't move what follows it.
+        $block = static::nextPosition();
+
         foreach ($elements as $element) {
             static::guardAgainstComponentSlot($element->getType());
+            $element->placeWithin($block);
 
             if (empty(static::$stack)) {
                 static::$roots[] = $element;
@@ -2009,6 +2559,8 @@ class NativeElementCollector
         // (e.g. an error thrown mid-render that skipped the matching
         // closeStreaming pops).
         static::$keyPathStack = [];
+        static::$positions = [];
+        static::$streamedIds = [];
         // Reset is only reachable at screen level (child scopes route
         // through capture()), so the render-context bookkeeping can be
         // cleared too — the screen's view()/partial() rebinds it right
@@ -2048,12 +2600,9 @@ class NativeElementCollector
         // Raw-class capture happens BEFORE parsing consumes the attribute.
         $rawClass = isset(static::$capturedAttributes['class']) ? ($attrs['class'] ?? null) : null;
 
-        // Parse Tailwind classes into attribute array
-        if (isset($attrs['class'])) {
-            $classAttrs = TailwindParser::parse($attrs['class']);
-            $attrs = array_merge($classAttrs, $attrs);
-            unset($attrs['class']);
-        }
+        // Parse Tailwind classes into attribute array, and accept kebab-case
+        // spellings of the camelCase attributes.
+        $attrs = static::resolveAttributes($attrs);
 
         // Phase 1 — pull the key off here so applyAttributes downstream doesn't
         // see it and route it as a prop. `native-key` is the precompiled form of
@@ -2112,38 +2661,60 @@ class NativeElementCollector
         static::applyElementProps($element, $attrs);
 
         // Dark mode overrides — merge into element's extra props
-        $darkProps = static::buildDarkProps($attrs);
-        if (! empty($darkProps)) {
-            $element->mergeDarkProps($darkProps);
+        if (isset($attrs['dark'])) {
+            $darkProps = static::buildDarkProps($attrs);
+            if (! empty($darkProps)) {
+                $element->mergeDarkProps($darkProps);
+            }
         }
 
+        static::applySharedProps($element, $attrs);
+
+        // Responsive variants (`md:` / `lg:` classes) ride the prop bag as
+        // one JSON string the native NodeView resolves against the live
+        // window width — the packed node has no room for alternatives.
+        if (isset($attrs['variants'])) {
+            foreach (static::buildVariantProps($attrs, fn () => static::makeElement($type)) as $key => $value) {
+                $element->setProp($key, $value);
+            }
+        }
+
+        return $element;
+    }
+
+    /**
+     * The props every element takes through the generic prop bag, whatever
+     * its type: gradients, transform/press animation, per-corner radius,
+     * per-side borders and accessibility. One place, so the Blade path,
+     * `Element::class()` and the streaming path can't drift apart.
+     */
+    public static function applySharedProps(Element $element, array $attrs): void
+    {
         // Gradient props — same central `setProp` path as animation below, so
         // `bg-gradient-to-*` works on every element type without per-element
         // wiring.
-        foreach (static::buildGradientProps($attrs) as $key => $value) {
-            $element->setProp($key, $value);
+        if (isset($attrs['gradient'])) {
+            foreach (static::buildGradientProps($attrs) as $key => $value) {
+                $element->setProp($key, $value);
+            }
         }
 
         // Animation props — push through `setProp` so builtin elements
         // (column/row/stack/etc.) pick up `animate-duration`,
         // `animate-easing`, etc. without needing per-element wiring.
-        foreach (static::buildAnimationProps($attrs) as $key => $value) {
+        foreach (static::buildAnimationProps($attrs, $element) as $key => $value) {
             $element->setProp($key, $value);
         }
 
         // Per-corner radius rides the prop bag for the same reason — the
         // packed node has only one `border_radius` float. Per-side border
         // widths and the border style likewise.
-        foreach (static::buildCornerRadiusProps($attrs) + static::buildBorderProps($attrs) as $key => $value) {
+        foreach (static::buildCornerRadiusProps($attrs) as $key => $value) {
             $element->setProp($key, $value);
         }
-        // Responsive variants (`md:` / `lg:` classes) ride the prop bag as
-        // one JSON string the native NodeView resolves against the live
-        // window width — the packed node has no room for alternatives.
-        foreach (static::buildVariantProps($attrs, fn () => static::makeElement($type)) as $key => $value) {
+        foreach (static::buildBorderProps($attrs) as $key => $value) {
             $element->setProp($key, $value);
         }
-
         // Accessibility props — same central path, so every element honors
         // `a11y-label` / `a11y-hint` even without per-element wiring (the
         // HasA11y trait covers the fluent API; setProp is idempotent when
@@ -2154,13 +2725,11 @@ class NativeElementCollector
         if (isset($attrs['a11y-hint']) || isset($attrs['a11yHint'])) {
             $element->setProp('a11y_hint', (string) ($attrs['a11y-hint'] ?? $attrs['a11yHint']));
         }
-
-        return $element;
     }
 
     public static function applyLayout(Element $element, array $attrs): void
     {
-        if (! empty($attrs['fill'])) {
+        if (! empty($attrs['fill']) && ! ($element instanceof Path && $attrs['fill'] !== true)) {
             $element->fill();
         }
         if (! empty($attrs['fillWidth'])) {
@@ -2262,6 +2831,11 @@ class NativeElementCollector
         if (isset($attrs['flexShrink'])) {
             $element->flexShrink((float) $attrs['flexShrink']);
         }
+        // Was only read on the streaming path, so `flex-basis` and the basis
+        // half of `flex-1` never reached the default one.
+        if (isset($attrs['flexBasis']) && is_numeric($attrs['flexBasis'])) {
+            $element->flexBasis((float) $attrs['flexBasis']);
+        }
         if (isset($attrs['flexWrap'])) {
             $element->flexWrap((int) $attrs['flexWrap']);
         }
@@ -2279,6 +2853,10 @@ class NativeElementCollector
         }
         if (isset($attrs['positionType'])) {
             $element->positionType((int) $attrs['positionType']);
+        }
+        // A scroll view scrolls what hangs over, whatever `overflow-*` says.
+        if (is_int($attrs['overflow'] ?? null) && ! $element instanceof ScrollView) {
+            $element->overflow($attrs['overflow']);
         }
         if (isset($attrs['positionTop']) || isset($attrs['positionRight'])
             || isset($attrs['positionBottom']) || isset($attrs['positionLeft'])) {
@@ -2468,7 +3046,12 @@ class NativeElementCollector
 
     protected static function applyCustomElementEvents(Element $element, array $attrs): void
     {
-        foreach (NativeTagPrecompiler::customElementEvents() as $event) {
+        $events = NativeTagPrecompiler::customElementEvents();
+        if ($events === []) {
+            return;
+        }
+
+        foreach ($events as $event) {
             $attr = '_'.$event;
 
             if (! isset($attrs[$attr])) {

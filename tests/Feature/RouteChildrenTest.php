@@ -785,15 +785,15 @@ it('highlights the tab of the nearest ancestor route', function () {
         ->add(Tab::link('Settings', '/settings'));
 
     // No shared prefix: the ancestor chain finds the tab.
-    expect(activeBuilderTabs($tabs()->highlight('/conversation/5', ['/chats'])))->toBe(['Chats'])
+    expect(activeBuilderTabs($tabs()->highlight('/conversation/5', ancestorRoutes: ['/chats'])))->toBe(['Chats'])
         // Nearest first: skip ancestors that are not tabs.
-        ->and(activeBuilderTabs($tabs()->highlight('/photo/9', ['/conversation/{id}', '/chats'])))->toBe(['Chats'])
+        ->and(activeBuilderTabs($tabs()->highlight('/photo/9', ancestorRoutes: ['/conversation/{id}', '/chats'])))->toBe(['Chats'])
         // An exact URL match beats the route tree.
-        ->and(activeBuilderTabs($tabs()->highlight('/settings', ['/chats'])))->toBe(['Settings'])
+        ->and(activeBuilderTabs($tabs()->highlight('/settings', ancestorRoutes: ['/chats'])))->toBe(['Settings'])
         // The route tree beats a URL prefix.
-        ->and(activeBuilderTabs($tabs()->highlight('/settings/about', ['/chats'])))->toBe(['Chats'])
+        ->and(activeBuilderTabs($tabs()->highlight('/settings/about', ancestorRoutes: ['/chats'])))->toBe(['Chats'])
         // No ancestor is a tab: fall back to the longest prefix.
-        ->and(activeBuilderTabs($tabs()->highlight('/settings/about', ['/elsewhere'])))->toBe(['Settings']);
+        ->and(activeBuilderTabs($tabs()->highlight('/settings/about', ancestorRoutes: ['/elsewhere'])))->toBe(['Settings']);
 });
 
 it('matches a tab with route parameters to its ancestor pattern', function () {
@@ -804,7 +804,7 @@ it('matches a tab with route parameters to its ancestor pattern', function () {
     $tabs = TabBar::make()
         ->add(Tab::link('Home', '/'))
         ->add(Tab::link('Team', '/teams/5'))
-        ->highlight('/members/9', NativeRouter::ancestorsOf('/members/{member}'));
+        ->highlight('/members/9', ancestorRoutes: NativeRouter::ancestorsOf('/members/{member}'));
 
     expect(activeBuilderTabs($tabs))->toBe(['Team']);
 });
@@ -819,7 +819,7 @@ it('leaves an inline item marked active alone, whatever the route tree says', fu
     }
 
     [$chats, $settings] = TabBar::fromElement($nav)
-        ->highlight('/conversation/5', ['/chats'])
+        ->highlight('/conversation/5', ancestorRoutes: ['/chats'])
         ->tabElements();
 
     expect($chats->isActive())->toBeFalse()
@@ -920,6 +920,18 @@ it('hides the tab bar on a child route unless the TabBar was told', function () 
         // The sentinel only hears about it when the bar hides.
         ->and(TabBar::make()->forScreen(screenOnRoute(true))->toRootProps())->toMatchArray(['hideTabBar' => true])
         ->and(TabBar::make()->forScreen(screenOnRoute(false))->toRootProps())->not->toHaveKey('hideTabBar');
+});
+
+it('tells the renderers when a tab bar was kept on purpose', function () {
+    // They hide the bar on every pushed screen unless told otherwise.
+    expect(TabBar::make()->hidden(false)->forScreen(screenOnRoute(true))->toRootProps())->toBe(['showTabBar' => true])
+        ->and(TabBar::make()->forScreen(screenOnRoute(false))->toRootProps())->toBe([])
+        ->and(TabBar::make()->hidden(false)->forScreen(new HiddenTabScreen)->toRootProps())->toBe(['hideTabBar' => true]);
+});
+
+it('keeps the tab bar on a child route when the bar stays on pushed screens', function () {
+    expect(TabBar::make()->hideOnPush(false)->forScreen(screenOnRoute(true))->isHidden())->toBeFalse()
+        ->and(TabBar::make()->hideOnPush(false)->hidden()->forScreen(screenOnRoute(true))->isHidden())->toBeTrue();
 });
 
 it('lets the screen\'s own tab bar knobs beat the TabBar', function () {

@@ -13,6 +13,17 @@ object SizeMode {
 }
 
 /**
+ * `flex_basis_mode` on the wire: 0 = unset (auto), 1 = set. Not a [SizeMode]
+ * (whose FIXED is 0, the same as unset). FlexContainer.swift reads it the
+ * same way, which is how Tailwind's `flex-1` (basis 0, set) differs from no
+ * basis at all.
+ */
+object FlexBasisMode {
+    const val AUTO = 0
+    const val SET  = 1
+}
+
+/**
  * Event types — must match nativephp_ui.h
  */
 object EventType {
@@ -328,6 +339,19 @@ data class NativeUINode(
      */
     @Transient val hasResponsiveChildren: Boolean = children.any { it.variants.isNotEmpty() }
 
+    /** The room between its children, which may follow a shared value. */
+    val gap: Float
+        get() {
+            val literal = layout?.gap ?: 0f
+            return (SharedValueStore.bound("gap", props, literal) ?: literal).coerceAtLeast(0f)
+        }
+
+    /**
+     * When the node was added, if it has an `enter`. Set before the tree is
+     * shown (see [NodeArrival.mark]).
+     */
+    @Transient internal var arrival: NodeArrival? = null
+
     // Main-thread cache of resolved() results keyed by which variant won for
     // this node and for each responsive child, so node identity stays stable
     // across recompositions between resizes.
@@ -371,6 +395,7 @@ data class NativeUINode(
             id, type, v?.layout ?: layout, v?.style ?: style, v?.props ?: props,
             onPress, onLongPress, resolvedChildren
         )
+        node.arrival = arrival
         resolvedCache[cacheKey] = node
         return node
     }
@@ -475,7 +500,7 @@ fun NodeLayout.applying(d: org.json.JSONObject): NodeLayout {
         minWidth = f("min_width", minWidth), minHeight = f("min_height", minHeight),
         maxWidth = f("max_width", maxWidth), maxHeight = f("max_height", maxHeight),
         flexBasis = f("flex_basis", flexBasis),
-        flexBasisMode = if (d.has("flex_basis")) SizeMode.FIXED else flexBasisMode,
+        flexBasisMode = if (d.has("flex_basis")) FlexBasisMode.SET else flexBasisMode,
         flexWrap = i("flex_wrap", flexWrap), flexDirection = i("flex_direction", flexDirection),
         positionType = i("position_type", positionType),
         positionTop = pos[0], positionRight = pos[1], positionBottom = pos[2], positionLeft = pos[3],

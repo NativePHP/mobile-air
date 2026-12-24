@@ -11,6 +11,10 @@ func registerBridgeFunctions() {
     registry.register("AsyncTask.Dispatch", function: AsyncFunctions.Dispatch())
     registry.register("AsyncTask.Complete", function: AsyncFunctions.Complete())
 
+    // QueueWorker.Wake: a job was pushed, so boot the queue worker (or have it
+    // poll now). Android twin: bridge/functions/QueueWorkerFunctions.kt.
+    registry.register("QueueWorker.Wake", function: QueueWorkerFunctions.Wake())
+
     // Event.*: wakes the native screen loop for BroadcastsGlobally events fired
     // on other PHP threads. Android twin: bridge/functions/EventFunctions.kt.
     registry.register("Event.Broadcast", function: EventFunctions.Broadcast())
@@ -35,6 +39,14 @@ func registerBridgeFunctions() {
     // (which also registers UI.SetTransition; iOS transitions ride the
     // tree publish path, so only SetBackground is implemented here).
     registry.register("UI.SetBackground", function: UIFunctions.SetBackground())
+
+    // SharedValue.*: motions PHP starts on a SharedValue, played on the main
+    // thread. Android twin: bridge/functions/SharedValueFunctions.kt.
+    registry.register("SharedValue.Animate", function: SharedValueFunctions.Animate())
+    registry.register("SharedValue.Stop", function: SharedValueFunctions.Stop())
+    registry.register("SharedValue.Watch", function: SharedValueFunctions.Watch())
+    registry.register("SharedValue.Heard", function: SharedValueFunctions.Heard())
+    registry.register("SharedValue.Unwatch", function: SharedValueFunctions.Unwatch())
 
     // Dialog.* — core built-in (migrated from the nativephp/mobile-dialog
     // plugin). Android twin: bridge/functions/DialogFunctions.kt.
