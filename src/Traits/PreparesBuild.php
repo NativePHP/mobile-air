@@ -5,6 +5,7 @@ namespace Native\Mobile\Traits;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Str;
+use Native\Mobile\Support\BundleFileManager;
 use Symfony\Component\Process\Process as SymfonyProcess;
 
 trait PreparesBuild
@@ -238,6 +239,7 @@ trait PreparesBuild
 
             $this->logToFile('  Copying Laravel source...');
             $this->components->task('Copying Laravel source', fn () => $this->platformOptimizedCopy($source, $tempDir, $excludedDirs));
+            BundleFileManager::removeSigningFiles($tempDir);
 
             $composerArgs = $excludeDevDependencies ? '--no-dev --no-interaction' : '--no-interaction';
 
@@ -277,10 +279,10 @@ trait PreparesBuild
 
             if (file_exists($source.DIRECTORY_SEPARATOR.'.env')) {
                 $this->logToFile('  Copying and cleaning .env file...');
-                $envPath = $tempDir.DIRECTORY_SEPARATOR.'.env';
-                copy($source.DIRECTORY_SEPARATOR.'.env', $envPath);
-                $this->cleanEnvFile($envPath);
+                copy($source.DIRECTORY_SEPARATOR.'.env', $tempDir.DIRECTORY_SEPARATOR.'.env');
             }
+
+            $this->cleanEnvFiles($tempDir);
 
             $artisanPhp = "{$srcDir}/artisan.php";
             if (file_exists($artisanPhp)) {

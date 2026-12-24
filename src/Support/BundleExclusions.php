@@ -19,6 +19,19 @@ class BundleExclusions
         '.editorconfig',
     ];
 
+    /**
+     * What the app is signed and uploaded with, in the project root.
+     * native:credentials keeps it all in credentials/.
+     */
+    public const SIGNING = [
+        'credentials',
+        '*.jks',
+        '*.keystore',
+        '*.mobileprovision',
+        '*.p12',
+        '*.p8',
+    ];
+
     /** Project-root paths excluded during copy AND removed during cleanup. */
     public const PROJECT = [
         'nativephp',
@@ -34,9 +47,9 @@ class BundleExclusions
         '*.js',
         '*.md',
         '*.xml',
-        '*.jks',
         '*.zip',
         '.env.example',
+        ...self::SIGNING,
     ];
 
     /** Excluded during copy only — kept after composer install regenerates them. */
