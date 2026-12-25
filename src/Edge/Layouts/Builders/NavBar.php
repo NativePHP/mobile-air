@@ -83,6 +83,9 @@ class NavBar
      */
     private array $prebuiltActionElements = [];
 
+    /** Attributes a render target captured on an inline `<native:top-bar>`. */
+    private array $capturedProps = [];
+
     /**
      * Inline search bar config — same shape as
      * [NavBarOptions::$searchBar]. Set via [searchBar] or merged in
@@ -125,6 +128,7 @@ class NavBar
         $bar->elevation = isset($props['elevation']) ? (int) $props['elevation'] : null;
         $bar->displayMode = $props['display_mode'] ?? null;
         $bar->scrollBehavior = $props['scroll_behavior'] ?? null;
+        $bar->capturedProps = $element->capturedProps();
 
         if (isset($props['search_placeholder']) || isset($props['search_on_query'])) {
             $bar->searchBar = [
@@ -445,6 +449,18 @@ class NavBar
         }
 
         return $attrs;
+    }
+
+    /**
+     * Put what a render target captured on the inline bar onto the chrome
+     * root, prefixed with `nav_` because the root stands for more than the
+     * bar. The web renderer reads its own classes from here.
+     */
+    public function applyCapturedProps(Element $root): void
+    {
+        foreach ($this->capturedProps as $key => $value) {
+            $root->setProp('nav_'.$key, $value);
+        }
     }
 
     /**
