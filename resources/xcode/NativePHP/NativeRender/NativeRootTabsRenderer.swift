@@ -1179,9 +1179,41 @@ struct HideNavBarModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         if hidden {
-            content.toolbar(.hidden, for: .navigationBar)
+            content
+                .toolbar(.hidden, for: .navigationBar)
+                .background(NavBarHider().frame(width: 0, height: 0))
         } else {
             content
+        }
+    }
+}
+
+/// Hides the bar on the `UINavigationController` itself.
+///
+/// SwiftUI ignores `.toolbar(.hidden, for: .navigationBar)` on a level pushed
+/// while the level below has an active `.searchable` field: the bar stays,
+/// with the system back button, and pushes the content down.
+private struct NavBarHider: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.hideBar()
+    }
+
+    final class Controller: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            hideBar()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            hideBar()
+        }
+
+        func hideBar() {
+            guard let navigation = navigationController, !navigation.isNavigationBarHidden else { return }
+            navigation.setNavigationBarHidden(true, animated: false)
         }
     }
 }
