@@ -25,6 +25,19 @@ struct FlexReverseTests {
         #expect(resolved.layout?.flexDirection == FlexDirection.row)
     }
 
+    @Test func absoluteChildrenAndMenuItemsKeepTheirPlace() {
+        let child = { (id: Int, type: String, layout: NodeLayout?) in
+            NativeUINode(id: id, type: type, layout: layout, style: nil, props: GenericProps(),
+                         onPress: 0, onLongPress: 0, children: [])
+        }
+        let absolute = NodeLayout.empty.applying(["position_type": PositionType.absolute])
+        let menu = [child(5, "top_bar_action", nil), child(6, "top_bar_action", nil)]
+        let node = line(["flex_reverse": true])
+        let children = [child(4, "text", absolute)] + node.children + menu + [child(7, "text", absolute)]
+
+        #expect(node.copy(children: children).resolved(forWidth: 390).children.map(\.id) == [4, 3, 2, 1, 5, 6, 7])
+    }
+
     @Test func justifyStartAndEndSwapWhileTheOthersStay() {
         let justify = { (value: Int) in
             self.line(["flex_reverse": true], justify: value).resolved(forWidth: 390).layout?.justifyContent

@@ -349,6 +349,8 @@ data class NativeUINode(
      */
     @Transient val reversesLine: Boolean = props.getBool("flex_reverse")
 
+    private val isInLine: Boolean get() = layout?.positionType != PositionType.ABSOLUTE && type != "top_bar_action"
+
     /** The room between its children, which may follow a shared value. */
     val gap: Float
         get() {
@@ -430,10 +432,15 @@ data class NativeUINode(
             JustifyContent.END -> JustifyContent.START
             else -> base.justifyContent
         }
+        // Only the line itself turns round. An absolute child and the items
+        // of a menu keep their places in the list, so a badge that comes
+        // last stays on top, and a menu still opens in its own order.
+        val line = children.filter { it.isInLine }.asReversed().iterator()
+
         return copy(
             layout = base.copy(justifyContent = justify),
             props = props.without("flex_reverse"),
-            children = children.reversed(),
+            children = children.map { if (it.isInLine) line.next() else it },
         )
     }
 

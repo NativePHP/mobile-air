@@ -203,6 +203,8 @@ final class NativeUINode: Identifiable, Equatable {
     /// yet. `resolved(forWidth:)` turns it into a node that is not.
     let reversesLine: Bool
 
+    private var isInLine: Bool { layout?.positionType != PositionType.absolute && type != "top_bar_action" }
+
     /// When the node was added, if it has an `enter`. Set before the tree
     /// is shown (see `NodeArrival.mark`).
     var arrival: NodeArrival?
@@ -352,13 +354,18 @@ final class NativeUINode: Identifiable, Equatable {
         var map = props.rawMap
         map.removeValue(forKey: "flex_reverse")
 
+        // Only the line itself turns round. An absolute child and the items
+        // of a menu keep their places in the list, so a badge that comes
+        // last stays on top, and a menu still opens in its own order.
+        var line = children.filter(\.isInLine)
+
         return NativeUINode(
             id: id, type: type,
             layout: base.applying(["justify_content": justify]),
             style: style,
             props: GenericProps(map),
             onPress: onPress, onLongPress: onLongPress,
-            children: children.reversed()
+            children: children.map { $0.isInLine ? line.removeLast() : $0 }
         )
     }
 

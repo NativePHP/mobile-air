@@ -24,6 +24,17 @@ class FlexReverseTest {
     }
 
     @Test
+    fun absoluteChildrenAndMenuItemsKeepTheirPlace() {
+        val layout = NodeLayout.EMPTY.copy(positionType = PositionType.ABSOLUTE)
+        fun absolute(id: Int) = NativeUINode(id, "text", layout, null, GenericProps(), 0, 0, emptyList())
+        fun menuItem(id: Int) = NativeUINode(id, "top_bar_action", null, null, GenericProps(), 0, 0, emptyList())
+        val node = line(mapOf("flex_reverse" to true))
+        val children = listOf(absolute(4)) + node.children + listOf(menuItem(5), menuItem(6), absolute(7))
+
+        assertEquals(listOf(4, 3, 2, 1, 5, 6, 7), node.copy(children = children).resolved(390f).children.map { it.id })
+    }
+
+    @Test
     fun justifyStartAndEndSwapWhileTheOthersStay() {
         fun justify(value: Int) = line(mapOf("flex_reverse" to true), value).resolved(390f).layout?.justifyContent
 
