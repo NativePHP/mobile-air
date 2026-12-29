@@ -45,7 +45,8 @@ function conflictComponent(string $type): array
 
 function mobileUiPlugin(): Plugin
 {
-    // A copy of nativephp/mobile-ui 0.9.0's manifest.
+    // A copy of nativephp/mobile-ui 0.9.0's manifest, minus `horizontal_divider`,
+    // whose core element class no longer exists.
     return new Plugin(
         name: 'nativephp/mobile-ui',
         version: '0.9.0',

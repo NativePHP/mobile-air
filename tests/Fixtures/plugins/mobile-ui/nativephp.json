@@ -198,14 +198,6 @@
             "self_closing": true
         },
         {
-            "type": "horizontal_divider",
-            "element": "Native\\Mobile\\Edge\\Elements\\HorizontalDivider",
-            "blade": "Native\\Mobile\\Edge\\Components\\HorizontalDivider",
-            "android_renderer": "com.nativephp.plugins.native_ui.ui.DividerRenderer",
-            "ios_renderer": "NativeUIDividerRenderer",
-            "self_closing": true
-        },
-        {
             "type": "list",
             "element": "Native\\Mobile\\UI\\Elements\\NativeList",
             "blade": "Native\\Mobile\\UI\\Components\\NativeList",

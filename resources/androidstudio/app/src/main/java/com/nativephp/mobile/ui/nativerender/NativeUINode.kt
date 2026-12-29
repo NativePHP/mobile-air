@@ -13,6 +13,17 @@ object SizeMode {
 }
 
 /**
+ * `flex_basis_mode` on the wire: 0 = unset (auto), 1 = set. Not a [SizeMode]
+ * (whose FIXED is 0, the same as unset). FlexContainer.swift reads it the
+ * same way, which is how Tailwind's `flex-1` (basis 0, set) differs from no
+ * basis at all.
+ */
+object FlexBasisMode {
+    const val AUTO = 0
+    const val SET  = 1
+}
+
+/**
  * Event types — must match nativephp_ui.h
  */
 object EventType {
@@ -338,6 +349,19 @@ data class NativeUINode(
      */
     @Transient val reversesLine: Boolean = props.getBool("flex_reverse")
 
+    /** The room between its children, which may follow a shared value. */
+    val gap: Float
+        get() {
+            val literal = layout?.gap ?: 0f
+            return (SharedValueStore.bound("gap", props, literal) ?: literal).coerceAtLeast(0f)
+        }
+
+    /**
+     * When the node was added, if it has an `enter`. Set before the tree is
+     * shown (see [NodeArrival.mark]).
+     */
+    @Transient internal var arrival: NodeArrival? = null
+
     // Main-thread cache of resolved() results keyed by which variant won for
     // this node and for each responsive child, so node identity stays stable
     // across recompositions between resizes.
@@ -376,17 +400,17 @@ data class NativeUINode(
             }
             if (childrenChanged) resolvedChildren = copy
         }
-        val v = if (winner >= 0) variants[winner] else null
-        val reverses = (v?.props ?: props).getBool("flex_reverse")
-        if (winner < 0 && !childrenChanged && !reverses) return this
+        if (winner < 0 && !childrenChanged && !reversesLine) return this
         val cacheKey = key.toString()
         resolvedCache[cacheKey]?.let { return it }
 
+        val v = if (winner >= 0) variants[winner] else null
         val node = NativeUINode(
             id, type, v?.layout ?: layout, v?.style ?: style, v?.props ?: props,
             onPress, onLongPress, resolvedChildren
         )
-        val resolved = if (reverses) node.reversingLine() else node
+        val resolved = if (node.reversesLine) node.reversingLine() else node
+        resolved.arrival = arrival
         resolvedCache[cacheKey] = resolved
         return resolved
     }
@@ -406,9 +430,10 @@ data class NativeUINode(
             JustifyContent.END -> JustifyContent.START
             else -> base.justifyContent
         }
-        return NativeUINode(
-            id, type, base.copy(justifyContent = justify), style, props.without("flex_reverse"),
-            onPress, onLongPress, children.reversed()
+        return copy(
+            layout = base.copy(justifyContent = justify),
+            props = props.without("flex_reverse"),
+            children = children.reversed(),
         )
     }
 
@@ -512,7 +537,7 @@ fun NodeLayout.applying(d: org.json.JSONObject): NodeLayout {
         minWidth = f("min_width", minWidth), minHeight = f("min_height", minHeight),
         maxWidth = f("max_width", maxWidth), maxHeight = f("max_height", maxHeight),
         flexBasis = f("flex_basis", flexBasis),
-        flexBasisMode = if (d.has("flex_basis")) SizeMode.FIXED else flexBasisMode,
+        flexBasisMode = if (d.has("flex_basis")) FlexBasisMode.SET else flexBasisMode,
         flexWrap = i("flex_wrap", flexWrap), flexDirection = i("flex_direction", flexDirection),
         positionType = i("position_type", positionType),
         positionTop = pos[0], positionRight = pos[1], positionBottom = pos[2], positionLeft = pos[3],

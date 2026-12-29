@@ -160,7 +160,9 @@ final class GenericProps: Equatable {
     var debugDescription: String { "\(map)" }
 
     static func == (lhs: GenericProps, rhs: GenericProps) -> Bool {
-        NSDictionary(dictionary: lhs.map).isEqual(to: rhs.map)
+        // SwiftUI compares the props of every node that moves, on every
+        // frame, and those are the same ones until PHP publishes.
+        lhs === rhs || NSDictionary(dictionary: lhs.map).isEqual(to: rhs.map)
     }
 }
 
@@ -200,6 +202,10 @@ final class NativeUINode: Identifiable, Equatable {
     /// (`flex-row-reverse`, `flex-col-reverse`) and has not been resolved
     /// yet. `resolved(forWidth:)` turns it into a node that is not.
     let reversesLine: Bool
+
+    /// When the node was added, if it has an `enter`. Set before the tree
+    /// is shown (see `NodeArrival.mark`).
+    var arrival: NodeArrival?
 
     /// Main-thread cache of `resolved(forWidth:)` results, keyed by which
     /// variant won for this node and for each responsive child. Keeps node
@@ -244,8 +250,15 @@ final class NativeUINode: Identifiable, Equatable {
     /// a frame rebuilds the view under it, hence `has_context_menu`.
     private static let statelessTypes: Set<String> = [
         "text", "icon", "spacer", "divider", "column", "row", "stack", "pressable",
-        "rect", "circle", "line", "canvas", "top_bar_action",
+        "rect", "circle", "line", "path", "canvas", "top_bar_action",
     ]
+
+    /// The space between its children, or what a shared value bound to it
+    /// makes of that. For the body of a renderer.
+    var gap: CGFloat {
+        let literal = CGFloat(layout?.gap ?? 0)
+        return max(0, SharedValueStore.shared.bound("gap", in: props, initial: literal) ?? literal)
+    }
 
     init(
         id: Int,
@@ -305,11 +318,10 @@ final class NativeUINode: Identifiable, Equatable {
                 }
             }
         }
-        let variant = winner >= 0 ? variants[winner] : nil
-        let reverses = (variant?.props ?? props).getBool("flex_reverse")
-        guard winner >= 0 || childrenChanged || reverses else { return self }
+        guard winner >= 0 || childrenChanged || reversesLine else { return self }
         if let cached = resolvedCache[key] { return cached }
 
+        let variant = winner >= 0 ? variants[winner] : nil
         let node = NativeUINode(
             id: id, type: type,
             layout: variant?.layout ?? layout,
@@ -318,7 +330,8 @@ final class NativeUINode: Identifiable, Equatable {
             onPress: onPress, onLongPress: onLongPress,
             children: resolvedChildren
         )
-        let resolved = reverses ? node.reversingLine() : node
+        let resolved = node.reversesLine ? node.reversingLine() : node
+        resolved.arrival = arrival
         resolvedCache[key] = resolved
         return resolved
     }
@@ -544,7 +557,11 @@ extension NodeLayout {
             minWidth: f("min_width", minWidth), minHeight: f("min_height", minHeight),
             maxWidth: f("max_width", maxWidth), maxHeight: f("max_height", maxHeight),
             flexBasis: f("flex_basis", flexBasis),
-            flexBasisMode: d["flex_basis"] != nil ? SizeMode.fixed : flexBasisMode,
+            // The packed flex_basis_mode is not a SizeMode: 0 = auto (unset),
+            // 1 = set, which is what FlexContainer checks. SizeMode.fixed is
+            // 0, so using it here dropped a variant's basis (`md:flex-1`
+            // lost its basis of 0 and grew to its content width).
+            flexBasisMode: d["flex_basis"] != nil ? 1 : flexBasisMode,
             flexWrap: i("flex_wrap", flexWrap), flexDirection: i("flex_direction", flexDirection),
             positionType: i("position_type", positionType),
             positionTop: pot, positionRight: por, positionBottom: pob, positionLeft: pol,

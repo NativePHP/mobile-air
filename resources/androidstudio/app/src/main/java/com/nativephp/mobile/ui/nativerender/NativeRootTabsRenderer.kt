@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgeDefaults
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarState
+import androidx.compose.material3.contentColorFor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -572,6 +574,9 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                         val label = tab.props.getString("label", "")
                         val icon = tab.props.getString("icon", "circle")
                         val badge = tab.props.getString("badge", "")
+                        // `Tab::badge($text, $color)` / `badge-color="…"`. 0 keeps
+                        // the M3 error colour, as iOS keeps the system red.
+                        val badgeArgb = tab.props.getColor("badge_color", 0)
                         val news = tab.props.getBool("news")
                         // PHP `ref` (`Tab::ref()` / `ref="…"`) → testTag on the
                         // item, published as its resource-id by the
@@ -584,7 +589,14 @@ fun NativeRootTabsRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                             icon = {
                                 if (badge.isNotEmpty() || news) {
                                     BadgedBox(badge = {
-                                        Badge {
+                                        // A custom colour keeps white text, as iOS's
+                                        // UITabBarItem.badgeColor does; contentColorFor()
+                                        // has no pairing for a colour outside the theme.
+                                        val badgeContainer = if (badgeArgb != 0) argbToComposeColor(badgeArgb) else BadgeDefaults.containerColor
+                                        Badge(
+                                            containerColor = badgeContainer,
+                                            contentColor = if (badgeArgb != 0) Color.White else contentColorFor(badgeContainer),
+                                        ) {
                                             if (badge.isNotEmpty()) Text(badge, fontFamily = chromeFontFamily)
                                         }
                                     }) {

@@ -851,6 +851,7 @@ class NativeServiceProvider extends PackageServiceProvider
             'rect' => Elements\Rect::class,
             'circle' => Elements\Circle::class,
             'line' => Elements\Line::class,
+            'path' => Elements\Path::class,
             'divider' => Elements\Divider::class,
         ];
 

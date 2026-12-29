@@ -464,6 +464,10 @@ final class NativeElementBridge {
             } else {
                 finalTree = tree
             }
+            let sameScreen = update.isNav
+                ? (nativeChromeContinuation && !newUri.isEmpty ? nativeChromePrevTrees.tree(for: newUri) : nil)
+                : previousTree
+            NodeArrival.mark(finalTree.root, since: sameScreen?.root)
             previousTree = finalTree
 
             // Track the most recent tree per native chrome URI so future

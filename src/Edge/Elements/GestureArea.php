@@ -214,13 +214,13 @@ class GestureArea extends Element
     public function applyAttributes(array $attrs): void
     {
         if (isset($attrs['pan-x']) && $attrs['pan-x'] instanceof SharedValue) {
-            $this->panXId = $attrs['pan-x']->id;
-            $this->panXInitial = $attrs['pan-x']->value();
+            $this->panXId = $attrs['pan-x']->drivenId('pan-x', formula: true);
+            $this->panXInitial = $attrs['pan-x']->assignedValue();
         }
 
         if (isset($attrs['pan-y']) && $attrs['pan-y'] instanceof SharedValue) {
-            $this->panYId = $attrs['pan-y']->id;
-            $this->panYInitial = $attrs['pan-y']->value();
+            $this->panYId = $attrs['pan-y']->drivenId('pan-y', formula: true);
+            $this->panYInitial = $attrs['pan-y']->assignedValue();
         }
 
         // `zoom` and `pinch` are two names for one binding (see the class
@@ -228,8 +228,8 @@ class GestureArea extends Element
         // SharedValue wins, so a stray `zoom` can't hide a bound `pinch`.
         foreach (['zoom', 'pinch'] as $name) {
             if (($attrs[$name] ?? null) instanceof SharedValue) {
-                $this->pinchId = $attrs[$name]->id;
-                $this->pinchInitial = $attrs[$name]->value();
+                $this->pinchId = $attrs[$name]->drivenId($name, formula: true);
+                $this->pinchInitial = $attrs[$name]->assignedValue();
 
                 break;
             }

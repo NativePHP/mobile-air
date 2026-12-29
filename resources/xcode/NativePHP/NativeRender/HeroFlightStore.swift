@@ -16,10 +16,11 @@ import UIKit
 /// element into its own layer ABOVE both panes. This store gives SwiftUI the
 /// same model by hand — the FLIP approach (First, Last, Invert, Play):
 ///
-///   1. **First** — every element carrying a `ref` continuously reports its
-///      on-screen frame here.
-///   2. **Last** — at the swap we snapshot those frames, then wait for the
-///      incoming screen to report where the same refs landed.
+///   1. **First** — every element carrying a `ref` keeps an anchor here
+///      (`HeroAnchorView`). At the swap we measure where the anchors of the
+///      refs the incoming screen shares are drawn.
+///   2. **Last** — then we wait for the incoming screen to report where the
+///      same refs landed.
 ///   3. **Play** — a *copy* of the element is rendered in
 ///      `HeroFlightOverlay`, above both screens, and animated from the old
 ///      frame to the new one. The real elements on both screens stay hidden
@@ -52,7 +53,8 @@ final class HeroFlightStore: ObservableObject {
         }
     }
 
-    /// Live frames of ref'd elements on the screen currently on top.
+    /// Frames the incoming screen reported for refs a swap is flying to.
+    /// Only refs in flight report (see `NodeHeroModifier`).
     private var liveFrames: [String: CGRect] = [:]
 
     /// Frames captured at the instant of a swap — each flight's origin.
@@ -73,13 +75,43 @@ final class HeroFlightStore: ObservableObject {
     /// incoming hero never flashes at its destination before taking off.
     @Published private(set) var hidden: Set<String> = []
 
+    // MARK: - Anchors
+
+    /// The anchor of every ref'd element in a window. Weak, so an element that
+    /// goes away without leaving its window first simply drops out.
+    private let anchors = NSHashTable<HeroAnchorView>.weakObjects()
+
+    /// Called by an anchor when it joins or leaves a window.
+    func anchorMoved(_ anchor: HeroAnchorView) {
+        if anchor.window != nil {
+            anchors.add(anchor)
+        } else {
+            anchors.remove(anchor)
+        }
+    }
+
+    /// Where the anchors `include` accepts are drawn right now, by ref. When
+    /// two of them share a ref, one that is showing wins over one that isn't.
+    private func drawnFrames(where include: (HeroAnchorView) -> Bool) -> [String: CGRect] {
+        var frames: [String: CGRect] = [:]
+        var showing: Set<String> = []
+        for anchor in anchors.allObjects where !anchor.ref.isEmpty && include(anchor) {
+            guard let rect = anchor.drawnFrame, !rect.isEmpty else { continue }
+            let isShowing = anchor.isShowing
+            if showing.contains(anchor.ref), !isShowing { continue }
+            frames[anchor.ref] = rect
+            if isShowing { showing.insert(anchor.ref) }
+        }
+        return frames
+    }
+
     // MARK: - Reporting
 
-    /// Record where a ref'd element currently sits, in global coordinates.
+    /// Record where a ref'd element a flight is waiting on was laid out, in
+    /// global coordinates.
     ///
-    /// Outgoing screens are ignored: their frames were already captured at the
-    /// swap, and letting a screen that is on its way out keep reporting would
-    /// overwrite the origin we are about to fly from.
+    /// Outgoing screens are ignored: their frames were already measured at
+    /// the swap, and the screen on its way out is not where anything lands.
     func report(ref: String, rect: CGRect, isOutgoing: Bool, screen: String? = nil) {
         guard !isOutgoing, !rect.isEmpty else { return }
 
@@ -132,9 +164,17 @@ final class HeroFlightStore: ObservableObject {
     /// Begin a `morph` swap. Called synchronously from the publish path,
     /// before the incoming tree is handed to SwiftUI.
     func beginSwap(incomingNodes: [String: NativeUINode]) {
-        let matched = Set(incomingNodes.keys).intersection(liveFrames.keys)
+        // Where the refs the incoming screen shares are drawn right now. Only
+        // the screen showing counts: not one already on its way out, and not
+        // a level inside native chrome that another level covers.
+        let origins = drawnFrames { anchor in
+            guard !anchor.isOutgoing, incomingNodes[anchor.ref] != nil else { return false }
+            guard let screen = anchor.screen, let top = topScreen[Self.stack(of: screen)] else { return true }
+            return top == screen
+        }
+        let matched = Set(origins.keys)
 
-        pendingFrom = liveFrames.filter { matched.contains($0.key) }
+        pendingFrom = origins
         pendingNodes = incomingNodes.filter { matched.contains($0.key) }
         liveFrames.removeAll()
 
@@ -185,17 +225,19 @@ final class HeroFlightStore: ObservableObject {
     //     can't hold both ends, so frames are kept per level
     //     (`screenFrames`), keyed by the `heroScreen` environment value the
     //     renderers set on each level.
-    //   - Only the top level of a stack may update its frames. UIKit takes a
-    //     covered level out of the window, and what SwiftUI reports for it
-    //     then is not where it was drawn. Keeping the last frames it had
-    //     while it was on top is exactly what a pop needs to fly back to.
+    //   - A level's frames are measured as it is pushed over and kept.
+    //     UIKit takes a covered level out of the window, so it can't be
+    //     measured again until it is back on top, and the frames it had then
+    //     are exactly what a pop needs to fly back to. Only the top level of
+    //     a stack may report frames, for the same reason.
     //   - A pop is a different navigation from the push it undoes: PHP
     //     stages `slide_from_left` for it, and a chevron tap or swipe-back
     //     never reaches PHP before it starts. So the store remembers which
     //     levels were entered by a morph (`morphEntries`) and flies the pop
     //     back on its own, whatever transition is staged.
 
-    /// Frames per stack level, keyed by `heroScreen` then by ref.
+    /// Frames per stack level, keyed by `heroScreen` then by ref: measured
+    /// from the level a morph push leaves, reported by the level it lands on.
     private var screenFrames: [String: [String: CGRect]] = [:]
 
     /// The level each stack currently shows on top. Reports from any other
@@ -391,7 +433,11 @@ final class HeroFlightStore: ObservableObject {
     private func beginChromePush(from: String, to: String, incoming: NativeUINode) {
         landChrome()
 
-        let origin = screenFrames[from] ?? [:]
+        // Measured now, while this level is still on top, and kept for the
+        // pop that may fly back to it (see above).
+        let origin = drawnFrames { $0.screen == from }
+        screenFrames[from] = origin
+
         let nodes = NativeElementBridge.collectRefNodes(incoming)
             .filter { $0.value.props.getString("morph", default: "frame") != "none" }
         let matched = Set(nodes.keys).intersection(origin.keys)
@@ -424,9 +470,10 @@ final class HeroFlightStore: ObservableObject {
     private func beginChromePop(from: String, to: String, incoming: NativeUINode) {
         landChrome()
 
-        // Both ends are known already: the popped level is on top and has been
-        // reporting, and the level under it kept the frames it last had on top.
-        let origin = screenFrames[from] ?? [:]
+        // Both ends are known already: the popped level is still in the window
+        // to be measured, and the level under it kept the frames it had when
+        // it was pushed over.
+        let origin = drawnFrames { $0.screen == from }
         let destination = screenFrames[to] ?? [:]
         let nodes = NativeElementBridge.collectRefNodes(incoming)
             .filter { $0.value.props.getString("morph", default: "frame") != "none" }

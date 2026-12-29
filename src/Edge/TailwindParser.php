@@ -642,8 +642,7 @@ class TailwindParser
 
     private static function parseClassImpl(string $class): ?array
     {
-        // Platform variants: ios:class-name / android:class-name, and the
-        // desktop names in PLATFORM_VARIANTS, which never match on a phone.
+        // Platform variants: ios:class-name / android:class-name
         // The class is applied only on the matching platform; on the other
         // platform it drops silently (so e.g. `android:bg-theme-primary` is
         // a no-op on iOS, leaving any unprefixed bg class to win).
@@ -757,11 +756,6 @@ class TailwindParser
             $class === 'flex-wrap-reverse' => ['flexWrap' => 2],
             $class === 'w-full' => ['fillWidth' => true],
             $class === 'h-full' => ['fillHeight' => true],
-            // Overflow rides the layout's own byte: 0 visible, 1 hidden,
-            // and 2 for a scroll view. With 1 the node clips all that
-            // is in it to its shape, its corners too, as CSS does.
-            $class === 'overflow-hidden' => ['overflow' => 1],
-            $class === 'overflow-visible' => ['overflow' => 0],
             $class === 'border' => ['borderWidth' => 1],
             // Border style. Sent as int: 0 solid, 1 dashed, 2 dotted. These
             // MUST precede the `border-` branch, which would try them as colors.
@@ -809,6 +803,11 @@ class TailwindParser
             // Position
             $class === 'absolute' => ['positionType' => 1],
             $class === 'relative' => ['positionType' => 0],
+
+            // What hangs over the edges is cut off, or not. Scrolling is a
+            // scroll-view's, so `overflow-auto` and `-scroll` stay unknown.
+            $class === 'overflow-hidden' => ['overflow' => 1],
+            $class === 'overflow-visible' => ['overflow' => 0],
 
             // Padding
             str_starts_with($class, 'px-') => self::parseSpacingAxis('padding', 'x', substr($class, 3)),

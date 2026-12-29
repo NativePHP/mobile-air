@@ -812,7 +812,10 @@ PHP;
 
 ```bash
 composer require {$packageName}
+php artisan native:plugin:register {$packageName}
 ```
+
+Rebuild the app with `php artisan native:run` afterwards.
 
 ## Usage
 
@@ -829,10 +832,12 @@ use {$this->pluginData['phpNamespace']}\\Facades\\{$name};
 ## Listening for Events
 
 ```php
-use Livewire\Attributes\On;
+use Native\Mobile\Attributes\On;
+use {$this->pluginData['phpNamespace']}\\Events\\{$name}Completed;
 
-#[On('native:{$this->pluginData['phpNamespace']}\\Events\\{$name}Completed')]
-public function handle{$name}Completed(\$result, \$id = null)
+// In a NativeComponent; parameters bind by name to the event's properties.
+#[On({$name}Completed::class)]
+public function handle{$name}Completed(string \$result, ?string \$id = null)
 {
     // Handle the event
 }
@@ -869,6 +874,9 @@ GITIGNORE;
         $guidelinesPath = $path.'/resources/boost/guidelines';
         $this->files->ensureDirectoryExists($guidelinesPath);
 
+        // The guidelines file is rendered as Blade, so the typed-in description is escaped.
+        $description = str_replace(['{{', '{!!'], ['@{{', '@{!!'], preg_replace('/(?<!\w)@(?=\w)/', '@@', $description));
+
         $content = <<<BLADE
 ## {$name}
 
@@ -878,9 +886,12 @@ GITIGNORE;
 
 ```bash
 composer require {$name}
+php artisan native:plugin:register {$name}
 ```
 
-### PHP Usage (Livewire/Blade)
+Rebuild the app with `php artisan native:run` afterwards.
+
+### PHP Usage
 
 Use the `{$namespace}` facade:
 
@@ -903,15 +914,15 @@ use {$phpNamespace}\Facades\\{$namespace};
 
 ### Events
 
-- `{$namespace}Completed`: Listen with `#[OnNative({$namespace}Completed::class)]`
+- `{$namespace}Completed`: Listen with `#[On({$namespace}Completed::class)]`
 
 @verbatim
 <code-snippet name="Listening for {$namespace} Events" lang="php">
-use Native\Mobile\Attributes\OnNative;
+use Native\Mobile\Attributes\On;
 use {$phpNamespace}\Events\\{$namespace}Completed;
 
-#[OnNative({$namespace}Completed::class)]
-public function handle{$namespace}Completed(\$result, \$id = null)
+#[On({$namespace}Completed::class)]
+public function handle{$namespace}Completed(string \$result, ?string \$id = null)
 {
     // Handle the event
 }

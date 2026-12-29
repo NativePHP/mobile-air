@@ -112,6 +112,7 @@ function iosPortWatcher(string $target): object
         public function __construct(string $target)
         {
             $this->iosTarget = $target;
+            $this->iosReloadTimeout = 0.2;
         }
 
         public function port(): int
@@ -229,7 +230,8 @@ it('falls back to the default port for a target with no usable record', function
 
 it('sends reloads to the port recorded for the watched target', function () {
     // A real listener on a free port. Never 9999: a simulator app on this
-    // machine may be holding it, and the trigger would reload that app.
+    // machine may be holding it, and the trigger would reload that app. It
+    // stands in for a suspended app, so the watcher gives up waiting.
     $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
     expect($server)->not->toBeFalse($errstr);
     $address = stream_socket_get_name($server, false);
@@ -246,8 +248,7 @@ it('sends reloads to the port recorded for the watched target', function () {
         expect($connection)->not->toBeFalse();
         stream_set_timeout($connection, 2);
 
-        expect(stream_get_contents($connection))->toBe("nativephp:hot-reload\n");
-        expect($watcher->lines)->toBe([]);
+        expect(stream_get_contents($connection))->toBe("nativephp:hot-reload\ncom.test.app\n");
 
         fclose($connection);
     } finally {

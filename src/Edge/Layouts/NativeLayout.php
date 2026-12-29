@@ -56,10 +56,11 @@ abstract class NativeLayout
     /**
      * Optional persistent component pinned above the tab bar — Apple's
      * Music MiniPlayer pattern. Renders inside SwiftUI's
-     * `.tabViewBottomAccessory { … }` slot on iOS 26+, falls back to a
-     * regular row above the bar on older iOS. Combine with
-     * `TabBar::minimizeOnScroll()` to get the auto-minimize behavior
-     * where the accessory tucks inline with the active tab on scroll.
+     * `.tabViewBottomAccessory { … }` slot on iOS 26+ only: older iOS
+     * shows no accessory at all. On Android it's drawn as a row pinned
+     * above the navigation bar. Combine with
+     * `TabBar::minimizeOnScroll()` (iOS 26+) to get the auto-minimize
+     * behavior where the accessory tucks inline with the active tab on scroll.
      *
      * Only consulted on layouts where `usesNativeChrome() = true`.
      */

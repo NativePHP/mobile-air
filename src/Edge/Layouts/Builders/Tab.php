@@ -58,6 +58,9 @@ class Tab
 
     private bool $active = false;
 
+    /** Set by the dev's own `->active()`, which URL matching won't override. */
+    private bool $explicitlyActive = false;
+
     private bool $search = false;
 
     private ?string $searchPlaceholder = null;
@@ -201,11 +204,27 @@ class Tab
         return $this;
     }
 
+    /**
+     * Mark this tab active. Like `active` on an inline
+     * `<native:bottom-nav-item>`, it wins over the current-URL match;
+     * only `TabBarOptions::highlight()` overrides it.
+     */
     public function active(bool $active = true): self
     {
         $this->active = $active;
+        $this->explicitlyActive = $active;
 
         return $this;
+    }
+
+    public function isActive(): bool
+    {
+        return $this->active;
+    }
+
+    public function isExplicitlyActive(): bool
+    {
+        return $this->explicitlyActive;
     }
 
     public function getId(): string

@@ -180,6 +180,8 @@ function childIdsOf(string $view, array $data): array
     view($view, $data)->render();
     $tree = NativeElementCollector::collect()->toArray(new CallbackRegistry);
 
+    // The shared stand-ins for the C writer. They live in the collector's
+    // namespace, so once any test loads them they win over global ones.
     require_once __DIR__.'/../../Support/streaming-writer.php';
     $GLOBALS['nphp_stream'] = [];
     NativeElementCollector::reset();
@@ -195,17 +197,20 @@ function childIdsOf(string $view, array $data): array
     // streamed at depth 1.
     $depth = 0;
     $streamed = [];
-    foreach ($GLOBALS['nphp_stream'] as $call) {
-        if ($call[0] !== 'close' && $depth === 1) {
-            $streamed[] = $call[5];
+    foreach ($GLOBALS['nphp_stream'] as $entry) {
+        [$call, $id] = [$entry[0], $entry[5] ?? 0];
+        if (! in_array($call, ['open', 'leaf', 'close'], true)) {
+            continue;
         }
-        $depth += match ($call[0]) {
+        if ($call !== 'close' && $depth === 1) {
+            $streamed[] = $id;
+        }
+        $depth += match ($call) {
             'open' => 1,
             'close' => -1,
             default => 0,
         };
     }
-    unset($GLOBALS['nphp_stream']);
 
     return ['tree' => array_column($tree['children'] ?? [], 'id'), 'streamed' => $streamed];
 }
