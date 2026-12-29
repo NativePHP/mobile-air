@@ -166,6 +166,21 @@ it('only warns about a missing button label when there is nothing else to show',
     expect(array_column($result->warnings(), 'line'))->toBe([4]);
 });
 
+it('does not miss an attribute that an echo may bring', function () {
+    $analyzer = new BladeTemplateAnalyzer(['button' => Text::class, 'image' => Text::class], []);
+    $result = new ValidationResult;
+
+    $analyzer->analyze('x.blade.php', <<<'BLADE'
+        <native:image {{ $attributes }} />
+        <native:image {{ $attributes->class('p-2') }} />
+        <native:button {!! $attributes !!} />
+        <native:image class="{{ $size }}" />
+        <native:image class="{{ $photo->size }}" />
+        BLADE, $result);
+
+    expect(array_column($result->warnings(), 'line'))->toBe([4, 5]);
+});
+
 class ValidatorTestChildComponent extends NativeComponent
 {
     public function render(): Element

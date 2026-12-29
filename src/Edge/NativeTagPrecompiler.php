@@ -97,6 +97,9 @@ class NativeTagPrecompiler
     /** @var string[] Plugin-declared `@event` names. */
     private static array $customElementEvents = [];
 
+    /** @var array<string, string> What compiledName() found, by the name it was given. */
+    private static array $compiledNames = [];
+
     private const C = '\\Native\\Mobile\\Edge\\NativeElementCollector';
 
     /**
@@ -110,7 +113,44 @@ class NativeTagPrecompiler
     private const IN_SINGLE_QUOTES = '(?:[^\'{]++|'.self::BLADE_ECHO.'|\{)*+';
 
     /** Stops at the next opening, so a stray `{{` doesn't run into a later echo. */
-    private const BLADE_ECHO = '(?>\{\{(?:(?!\{\{).)*?\}\}|\{!!(?:(?!\{!!).)*?!!\})';
+    private const BLADE_ECHO = '(?>\{\{(?:[^{}]++|\{(?!\{)|\}(?!\}))*+\}\}|\{!!(?:[^{!]++|\{(?!!!)|!(?!!\}))*+!!\})';
+
+    /**
+     * What is between a tag's name and its end, as a pattern. Its quantifiers
+     * are possessive (`*+`) to keep PCRE from catastrophically backtracking
+     * when a long template has many tags and quoted attribute values. The
+     * earlier non-possessive form hit PHP's pcre.backtrack_limit on
+     * templates above ~9KB, returning NULL silently — caller saw
+     * "No root element was built" because tags weren't transformed.
+     *
+     * The character class also excludes `/` so the trailing `/>`
+     * terminator of a self-closing tag stays visible to the closing
+     * pattern. Without that exclusion the possessive `*+` would
+     * swallow the `/` and the regex would fail to match (where the
+     * non-possessive form previously backtracked to release it).
+     *
+     * An echo such as `{{ $attributes->class('p-4') }}` is one piece,
+     * so that the `>` in its arrow is not taken for the tag's end.
+     */
+    private const ATTRIBUTES = '(?:[^>"\'\/{]++|"'.self::IN_DOUBLE_QUOTES.'"|\''.self::IN_SINGLE_QUOTES.'\'|'.self::BLADE_ECHO.'|\{)*+';
+
+    /**
+     * A `@navigate` and its route, as a pattern:
+     *
+     * - `@navigate='/route'`, or `@navigate.fade='/route'`
+     * - `@navigate.fade="'/route', ['data' => 'val']"`
+     * - `@navigate.fade('/route', ['data' => 'val'])`
+     * - `@navigate.back`
+     *
+     * A name that has a quote right after it is a string in PHP, as in
+     * `$attributes->only('@navigate')`, which is left alone. So are
+     * the keys of the arrays that Blade makes of the attributes.
+     */
+    private const NAVIGATE = '@navigate\b(?:\.([\w.]++))?+(?!\.?["\'])(?:=\'([^\']*)\'|="([^"]*)"|(\((?:[^()]++|(?-1))*+\)))?';
+
+    /** The tag of a Blade component, as a pattern that skips the places Blade reads no tags in. */
+    private const COMPONENT_TAG = '(?:\{\{--.*?--\}\}|(?<!@)@verbatim.*?@endverbatim|(?<!@)@php.*?@endphp)(*SKIP)(*F)'
+        .'|<\s*x[-:](?:[^>"\'({]++|"[^"]*+"|\'[^\']*+\'|'.self::BLADE_ECHO.'|(\((?:[^()]++|(?-1))*+\))|[({])*+>';
 
     /** Blade conditionals other than @if that take an @else. */
     private const OTHER_ELSE_BLOCKS = ['auth', 'guest', 'can', 'cannot', 'canany', 'env', 'production', 'session', 'context', 'hasSection', 'sectionMissing'];
@@ -128,8 +168,12 @@ class NativeTagPrecompiler
      * built by the Blade template"). The marker makes compiled output
      * self-describing: the native render path force-recompiles any
      * compiled file that lacks it. See compiledFileIsNative().
+     *
+     * Its number goes up when a change here must reach the views that
+     * are compiled already, so they compile again. Those without a
+     * number lose what a Blade component hands to a native tag.
      */
-    public const COMPILED_MARKER = '/*nphp:native*/';
+    public const COMPILED_MARKER = '/*nphp:native:2*/';
 
     /**
      * Whether the compiled file at $compiledPath was produced with this
@@ -280,6 +324,8 @@ class NativeTagPrecompiler
 
             self::$customElementEvents[] = $name;
         }
+
+        self::$compiledNames = [];
     }
 
     /**
@@ -294,6 +340,7 @@ class NativeTagPrecompiler
     public static function resetElementEvents(): void
     {
         self::$customElementEvents = [];
+        self::$compiledNames = [];
     }
 
     /** Known `@event` names, longest first, preg_quoted. */
@@ -355,32 +402,9 @@ class NativeTagPrecompiler
         // No trailing newline — line numbers in compile errors stay unchanged.
         $value = '<?php '.self::COMPILED_MARKER.' ?>'.$value;
 
-        // Expand `native:model="propName"` (with optional Livewire-style
-        // modifiers) into the equivalent `:value` + `_change` + `sync-mode`
-        // attribute set. Supported shapes:
-        //
-        //     native:model="name"                 — default live, echo-prevention
-        //     native:model.live="name"            — explicit live
-        //     native:model.blur="name"            — dispatch only on focus loss
-        //     native:model.lazy="name"            — alias for .blur
-        //     native:model.debounce.300ms="name"  — dispatch after Nms of inactivity
-        //
-        // This is the native counterpart to Livewire's `wire:model`. The two
-        // address different rendering paths (native tree vs. WebView DOM) and
-        // are not meant to be mixed on a single element.
-        $value = preg_replace_callback(
-            '/native:model(\.[a-zA-Z0-9.]+)?=["\']([^"\']+)["\']/',
-            fn ($m) => $this->compileNativeModel($m[2], $m[1] ?? ''),
-            $value
-        );
-
-        // Legacy shorthand — `@model="propName"` expands to the live variant.
-        // Kept for backwards compatibility; prefer `native:model` going forward.
-        $value = preg_replace_callback(
-            '/@model=["\']([^"\']+)["\']/',
-            fn ($m) => $this->compileNativeModel($m[1], ''),
-            $value
-        );
+        // The directives ahead of renameAttributes() are more than a name.
+        // ForwardedAttributes::compile() does the same for those that a
+        // Blade component hands on, so one that is new goes in both.
 
         // Expand `native:poll` into a `native-poll="<ms>"` attribute. The
         // attribute parser doesn't accept ':' in names, so the directive
@@ -394,14 +418,50 @@ class NativeTagPrecompiler
         // Re-rendering is whole-screen (like Livewire's wire:poll), so the
         // value is the cadence at which this screen re-renders; any live
         // expression inside (e.g. {{ now() }}) refreshes on each tick.
+        //
+        // A name with a quote right after it is a string in PHP, as in
+        // `$attributes->only('native:poll')`, and is left as it is.
         $value = preg_replace_callback(
-            '/native:poll\b(?:\.([a-zA-Z0-9.]+))?(?:=["\']([^"\']*)["\'])?/',
-            fn ($m) => 'native-poll="'.self::pollMsFromSpec(
+            '/native:poll\b(?:\.([a-zA-Z0-9.]++))?+(?!\.?["\'])(?:=["\']([^"\']*)["\'])?/',
+            fn ($m) => 'native-poll="'.self::pollMs(
                 ($m[2] ?? '') !== '' ? $m[2] : ($m[1] ?? '')
             ).'"',
             $value
         );
 
+        $value = preg_replace_callback('/'.self::NAVIGATE.'/', fn ($m) => self::compileNavigateDirective('_navigate', $m), $value);
+
+        $value = self::renameAttributes($value);
+
+        $this->reportUnreadableTags($value);
+
+        return $this->compileBlocks($this->compileTags($value));
+    }
+
+    /**
+     * Bind a `@navigate` on the tag of a Blade component to its route. Blade
+     * reads those tags before this class does and keeps the attributes as
+     * text, so without this, the PHP that names a route would not run.
+     */
+    public function bindNavigation(string $value): string
+    {
+        if (! self::$active || ! str_contains($value, '@navigate')) {
+            return $value;
+        }
+
+        return preg_replace_callback('/'.self::COMPONENT_TAG.'/s', fn ($tag) => preg_replace_callback(
+            '/(?:"[^"]*+"|\'[^\']*+\'|'.self::BLADE_ECHO.')(*SKIP)(*F)|'.self::NAVIGATE.'/',
+            fn ($m) => self::compileNavigateDirective('@navigate', $m),
+            $tag[0],
+        ), $value);
+    }
+
+    /**
+     * Give the directives and events of a tag the names that the attribute
+     * parser takes, and their aliases the one name they each stand for.
+     */
+    private static function renameAttributes(string $value): string
+    {
         // Rename `native:key="…"` → `native-key="…"` so the attribute parser
         // (which rejects ':' in names) preserves it. This is a pure name rename
         // (value untouched, so blade expressions like "{{ $m['id'] }}" survive),
@@ -411,19 +471,9 @@ class NativeTagPrecompiler
         // to positional ids that shift following siblings.
         $value = str_replace('native:key=', 'native-key=', $value);
 
-        // Expand @navigate directives into :_navigate dynamic attribute
-        // Short style:  @navigate.fade='/route'  or  @navigate='/route'
-        // Paren style:  @navigate.fade('/route', ['data' => 'val'])
-        // Quote style:  @navigate.fade="'/route', ['data' => 'val']"
-        // Boolean style: @navigate.back
-        $value = preg_replace_callback(
-            '/@navigate\b(?:\.([\w.]+))?(?:=\'([^\']*)\'|="([^"]*)"|(\((?:[^()]*|\([^()]*\))*\)))?/',
-            fn ($m) => $this->compileNavigateDirective(
-                $m[1] ?? '',
-                ! empty($m[4]) ? substr($m[4], 1, -1) : (($m[2] ?? '') !== '' ? "'{$m[2]}'" : ($m[3] ?? '')),
-            ),
-            $value
-        );
+        // `@model` is the older way to write a live `native:model`. It's
+        // kept for older views, so prefer `native:model` in new ones.
+        $value = preg_replace('/@model(?==["\'])/', 'native:model', $value);
 
         // Tap spellings are aliases of the press family — `@tap` is the
         // mobile-native way to say `@tap`, and both are supported for
@@ -473,24 +523,12 @@ class NativeTagPrecompiler
         // position (an inline `a@b=` in text is left alone). On a plain
         // element the attribute is stripped by the collector — components
         // are resolved at runtime, so compile time can't tell the two apart.
-        $value = preg_replace('/(?<=\s)@([a-zA-Z][a-zA-Z0-9_-]*)=/', '_event-$1=', $value);
+        return preg_replace('/(?<=\s)@([a-zA-Z][a-zA-Z0-9_-]*)=/', '_event-$1=', $value);
+    }
 
-        // The attribute-region pattern below uses possessive quantifiers
-        // (`*+`) to keep PCRE from catastrophically backtracking when a
-        // long template has many tags and quoted attribute values. The
-        // earlier non-possessive form hit PHP's pcre.backtrack_limit on
-        // templates above ~9KB, returning NULL silently — caller saw
-        // "No root element was built" because tags weren't transformed.
-        //
-        // The character class also excludes `/` so the trailing `/>`
-        // terminator of a self-closing tag stays visible to the closing
-        // pattern. Without that exclusion the possessive `*+` would
-        // swallow the `/` and the regex would fail to match (where the
-        // non-possessive form previously backtracked to release it).
-        $quoted = '(?:"'.self::IN_DOUBLE_QUOTES.'"|\''.self::IN_SINGLE_QUOTES.'\')';
-        $attrs = '((?:[^>"\'\/]*+'.$quoted.'[^>"\'\/]*+)*+|[^>"\'\/]*+)';
-
-        $this->reportUnreadableTags($value, $attrs);
+    private function compileTags(string $value): string
+    {
+        $attrs = '('.self::ATTRIBUTES.')';
 
         // 1. Self-closing tags: <native:type attrs />
         $value = preg_replace_callback(
@@ -539,7 +577,23 @@ class NativeTagPrecompiler
             );
         }
 
-        return $this->compileBlocks($value);
+        return $value;
+    }
+
+    /**
+     * What a native tag calls an attribute that was written on the tag of
+     * a Blade component. Blade keeps the name as it is, so `@press` is
+     * `_press` here, and the other events are renamed the same way.
+     *
+     * Directives that change more than a name, like `native:poll`, are
+     * not known here. ForwardedAttributes::compile() handles those.
+     *
+     * @internal
+     */
+    public static function compiledName(string $name): string
+    {
+        // It is written as in a tag, which is what the patterns read.
+        return self::$compiledNames[$name] ??= trim(self::renameAttributes(" {$name}="), ' =');
     }
 
     /**
@@ -758,7 +812,7 @@ class NativeTagPrecompiler
      * pattern for the attributes, and report the first. They would be left as
      * markup, and dropped like an unknown tag.
      */
-    private function reportUnreadableTags(string $value, string $attrs): void
+    private function reportUnreadableTags(string $value): void
     {
         $name = 'native\s*:\s*[a-zA-Z0-9\-_]+';
 
@@ -768,7 +822,7 @@ class NativeTagPrecompiler
 
         // A tag that can be read is stepped over whole, with what is in its
         // attributes.
-        $unreadable = "/<\s*(?:{$name})\s*{$attrs}\s*\/?>(*SKIP)(*FAIL)|<\s*(?:{$name})/s";
+        $unreadable = "/<\s*(?:{$name})\s*".self::ATTRIBUTES."\s*\/?>(*SKIP)(*FAIL)|<\s*(?:{$name})/s";
 
         $scan = $this->withoutWebviews($value);
 
@@ -822,45 +876,56 @@ class NativeTagPrecompiler
     }
 
     /**
-     * Expand a `native:model` directive into the equivalent attribute triplet.
+     * What a `native:model="propName"`, with optional Livewire-style
+     * modifiers, compiles to: `value`, `_change` and `sync-mode`.
      *
-     *   $prop       — the property name (as written in the Blade attribute)
-     *   $modifiers  — the leading-dot chain (e.g. ".live", ".debounce.300ms"),
-     *                 or empty string when no modifier was supplied
+     *     native:model="name"                 — default live, echo-prevention
+     *     native:model.live="name"            — explicit live
+     *     native:model.blur="name"            — dispatch only on focus loss
+     *     native:model.lazy="name"            — alias for .blur
+     *     native:model.debounce.300ms="name"  — dispatch after Nms of inactivity
      *
-     * Output format is a Blade attribute string (no surrounding whitespace).
+     * This is the native counterpart to Livewire's `wire:model`. The two
+     * address different rendering paths (native tree vs. WebView DOM) and
+     * are not meant to be mixed on a single element.
+     *
+     * @return non-empty-list<string> The attributes, as items of a PHP array.
      */
-    private function compileNativeModel(string $prop, string $modifiers): string
+    private function compileNativeModel(string $path, string $modifiers): array
     {
-        $syncMode = 'live';
-        $debounceMs = 0;
+        [$syncMode, $debounceMs] = self::syncMode($modifiers);
 
-        if ($modifiers !== '') {
-            $parts = explode('.', trim($modifiers, '.'));
-            $head = $parts[0] ?? '';
+        $parts = [
+            "'value' => (".$this->compileModelRead($path).')',
+            "'_change' => ".$this->compileAttributeValue("__syncProperty('{$path}')"),
+            "'sync-mode' => '{$syncMode}'",
+        ];
 
-            if ($head === 'blur' || $head === 'lazy') {
-                $syncMode = 'blur';
-            } elseif ($head === 'debounce') {
-                $syncMode = 'debounce';
-                // Accept `.debounce.300ms` — if the ms segment is missing or
-                // malformed, fall back to a sensible 300ms default so typos
-                // don't silently flip modes.
-                if (isset($parts[1]) && preg_match('/^(\d+)ms$/', $parts[1], $m)) {
-                    $debounceMs = (int) $m[1];
-                } else {
-                    $debounceMs = 300;
-                }
-            }
-            // `.live` or anything unknown falls through to syncMode=live.
-        }
-
-        $out = ':value="'.$this->compileModelRead($prop).'" _change="__syncProperty(\''.$prop.'\')" sync-mode="'.$syncMode.'"';
         if ($debounceMs > 0) {
-            $out .= ' debounce-ms="'.$debounceMs.'"';
+            $parts[] = "'debounce-ms' => '{$debounceMs}'";
         }
 
-        return $out;
+        return $parts;
+    }
+
+    /**
+     * When a `native:model` sends its value, by modifiers such as `blur` or
+     * `debounce.300ms`, and how long it waits for one that is debounced.
+     *
+     * @internal
+     *
+     * @return array{string, int} The mode, and milliseconds.
+     */
+    public static function syncMode(string $modifiers): array
+    {
+        [$mode, $wait] = explode('.', $modifiers) + ['', ''];
+
+        return match ($mode) {
+            'blur', 'lazy' => ['blur', 0],
+            // A wait that is missing or misspelled is 300ms, so a typo keeps the mode.
+            'debounce' => ['debounce', preg_match('/^(\d+)ms$/', $wait, $m) === 1 ? (int) $m[1] : 300],
+            default => ['live', 0],
+        };
     }
 
     /**
@@ -888,7 +953,7 @@ class NativeTagPrecompiler
             return 'data_get(get_defined_vars(), '.var_export($path, true).')';
         }
 
-        return $rest === null ? '$'.$root : 'data_get($'.$root.', '.var_export($rest, true).')';
+        return $rest === null ? '$'.$root : 'data_get($'.$root.', '.$this->compileAttributeValue($rest).')';
     }
 
     private function compileSelfClosing(string $tag, string $rawAttrs): string
@@ -1043,29 +1108,49 @@ class NativeTagPrecompiler
         return count($segments) === 1 ? $segments[0] : implode(' . ', $segments);
     }
 
-    private function compileNavigateDirective(string $modifiers, string $args): string
+    private static function compileNavigateDirective(string $name, array $directive): string
     {
-        $parts = $modifiers !== '' ? explode('.', $modifiers) : [];
+        [, $modifiers, $route, $args, $parentheses] = $directive + ['', '', '', '', ''];
 
-        $type = 'navigate';
-        $transition = 'null';
+        ['type' => $type, 'transition' => $transition] = self::navigation(explode('.', $modifiers));
+        $transition = $transition === null ? 'null' : "'{$transition}'";
 
-        foreach ($parts as $part) {
-            if (isset(self::NAVIGATE_TRANSITIONS[$part])) {
-                $transition = "'".self::NAVIGATE_TRANSITIONS[$part]."'";
-            } elseif (in_array($part, ['replace', 'exitToWeb', 'back'], true)) {
-                $type = $part;
-            }
-        }
-
-        $args = trim($args);
+        $args = trim(match (true) {
+            $parentheses !== '' => substr($parentheses, 1, -1),
+            $route !== '' => "'{$route}'",
+            default => $args,
+        });
         $nav = '\\'.self::class.'::nav';
 
         if ($args === '') {
-            return ":_navigate=\"{$nav}('{$type}', {$transition})\"";
+            return ":{$name}=\"{$nav}('{$type}', {$transition})\"";
         }
 
-        return ":_navigate=\"{$nav}('{$type}', {$transition}, {$args})\"";
+        return ":{$name}=\"{$nav}('{$type}', {$transition}, {$args})\"";
+    }
+
+    /**
+     * What the modifiers of a `@navigate` ask for, as arguments of nav().
+     *
+     * @internal
+     *
+     * @param  list<string>  $modifiers
+     * @return array{type: string, transition: string|null}
+     */
+    public static function navigation(array $modifiers): array
+    {
+        $type = 'navigate';
+        $transition = null;
+
+        foreach ($modifiers as $modifier) {
+            if (isset(self::NAVIGATE_TRANSITIONS[$modifier])) {
+                $transition = self::NAVIGATE_TRANSITIONS[$modifier];
+            } elseif (in_array($modifier, ['replace', 'exitToWeb', 'back'], true)) {
+                $type = $modifier;
+            }
+        }
+
+        return compact('type', 'transition');
     }
 
     /**
@@ -1082,8 +1167,10 @@ class NativeTagPrecompiler
      *   '500ms' → 500
      *   '1s' / '1.5s' → 1000 / 1500
      *   '750'   → 750 (bare number = ms, matching #[Poll(ms)])
+     *
+     * @internal
      */
-    private static function pollMsFromSpec(string $spec): int
+    public static function pollMs(string $spec): int
     {
         $spec = trim($spec);
 
@@ -1107,10 +1194,32 @@ class NativeTagPrecompiler
         }
 
         $parts = [];
+        $echoes = [];
+        $models = [];
         $changes = [];
         $remaining = $rawAttrs;
 
         while (($remaining = ltrim($remaining)) !== '') {
+            // An echo hands over attributes of its own, most often
+            // those of the Blade component that this tag is in.
+            if (preg_match('/^'.self::BLADE_ECHO.'/', $remaining, $m)) {
+                $echoes[] = $this->compileAttributeValue($m[0]);
+                $remaining = substr($remaining, strlen($m[0]));
+
+                continue;
+            }
+
+            // A model becomes several parts, and the second is its change.
+            // The place of that one is kept, so that it can be replaced
+            // when there is a handler or an echo on the tag as well.
+            if (preg_match('/^native:model(?:\.([a-zA-Z0-9.]+))?\s*=\s*(?|"('.self::IN_DOUBLE_QUOTES.')"|\'('.self::IN_SINGLE_QUOTES.')\')/s', $remaining, $m)) {
+                $models[count($parts) + 1] = $m[2];
+                array_push($parts, ...$this->compileNativeModel($m[2], $m[1]));
+                $remaining = substr($remaining, strlen($m[0]));
+
+                continue;
+            }
+
             // Dynamic attribute :name="expr"
             if (preg_match('/^:([a-zA-Z0-9_\-]+)\s*=\s*"('.self::IN_DOUBLE_QUOTES.')"/s', $remaining, $m)) {
                 $parts[] = "'".addslashes($m[1])."' => (".$m[2].')';
@@ -1129,7 +1238,7 @@ class NativeTagPrecompiler
 
             // Static attribute name="value". The name may end in one
             // `.modifier`, as `_doubleTap.zoom` does (an event with a
-            // modifier, rewritten in __invoke()).
+            // modifier, renamed in renameAttributes()).
             if (preg_match('/^([a-zA-Z0-9_\-]+(?:\.[a-zA-Z][a-zA-Z0-9]*)?)\s*=\s*"('.self::IN_DOUBLE_QUOTES.')"/s', $remaining, $m)) {
                 if ($m[1] === '_change') {
                     $changes[count($parts)] = $m[2];
@@ -1163,26 +1272,31 @@ class NativeTagPrecompiler
             $remaining = substr($remaining, 1);
         }
 
-        // `native:model` (and legacy `@model`) expand to
-        // `_change="__syncProperty('prop')"`, so an authored `@change` on
+        // The echo can bring a model or a handler of its own, so on this
+        // tag they are folded together only as the view renders, when
+        // the attributes of the tag, and of its echoes, are known.
+        if ($echoes !== []) {
+            foreach ($models as $at => $path) {
+                $parts[$at] = "'native:model' => ".$this->compileAttributeValue($path);
+            }
+
+            return '\\'.ForwardedAttributes::class.'::over(['.implode(', ', $parts).'], '.implode(', ', $echoes).')';
+        }
+
+        // A model has a `_change` of its own, so an authored `@change` on
         // the same element is a second `_change` key and the later one
         // would silently win. Fold the pair into one callback instead —
         // sync the property, then call the handler with the same value
         // (see NativeComponent::__syncPropertyThen) — so the element still
         // carries a single change callback id. The handler is quoted at
         // runtime, after any `{{ }}` inside it has been interpolated.
-        if (count($changes) === 2) {
-            $syncs = preg_grep("/^__syncProperty\\('[^']+'\\)$/", $changes);
+        if (count($models) === 1 && count($changes) === 1) {
+            $modelAt = array_key_first($models);
+            $handlerAt = array_key_first($changes);
 
-            if (count($syncs) === 1) {
-                $syncAt = array_key_first($syncs);
-                $handlerAt = array_key_first(array_diff_key($changes, $syncs));
-                $property = substr($syncs[$syncAt], strlen("__syncProperty('"), -2);
-
-                $parts[$syncAt] = "'_change' => '__syncPropertyThen(\\'".addslashes($property)."\\', '"
-                    .'.var_export((string) '.$this->compileAttributeValue($changes[$handlerAt]).", true).')'";
-                unset($parts[$handlerAt]);
-            }
+            $parts[$modelAt] = "'_change' => ".$this->compileAttributeValue("__syncPropertyThen('{$models[$modelAt]}', ")
+                .'.var_export((string) '.$this->compileAttributeValue($changes[$handlerAt]).", true).')'";
+            unset($parts[$handlerAt]);
         }
 
         return '['.implode(', ', $parts).']';

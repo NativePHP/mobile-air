@@ -346,7 +346,10 @@ class NativeServiceProvider extends PackageServiceProvider
             array_keys(ElementRegistry::all()),
         );
 
-        $blade->precompiler(new NativeTagPrecompiler($shortFormTags));
+        $precompiler = new NativeTagPrecompiler($shortFormTags);
+
+        $blade->prepareStringsForCompilationUsing($precompiler->bindNavigation(...));
+        $blade->precompiler($precompiler);
 
         // During a native render, force-recompile any view whose cached
         // compiled file wasn't produced with the native precompiler active

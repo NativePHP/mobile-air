@@ -131,14 +131,19 @@ class BladeTemplateAnalyzer
                 $result->warning($filePath, "Container <native:{$tagName} /> is self-closing (renders empty)", $line);
             }
 
+            // An echo such as `{{ $attributes }}` hands over attributes that
+            // are only known on render, and it may bring the missing one.
+            $unquoted = preg_replace('/"[^"]*"?|\'[^\']*\'?/', '', $attrs);
+            $forwards = str_contains($unquoted, '{{') || str_contains($unquoted, '{!!');
+
             // Warn: self-closing button with nothing to show. A paired tag
             // takes its label from the slot, and an icon-only button is fine.
-            if ($elementType === 'button' && $isSelfClosing && ! preg_match('/(?<![\w-])(label|icon)\s*=/', $attrs)) {
+            if ($elementType === 'button' && $isSelfClosing && ! $forwards && ! preg_match('/(?<![\w-])(label|icon)\s*=/', $attrs)) {
                 $result->warning($filePath, "<native:button> without 'label' attribute", $line);
             }
 
             // Warn: image without src
-            if ($elementType === 'image' && ! preg_match('/\bsrc\s*=/', $attrs)) {
+            if ($elementType === 'image' && ! $forwards && ! preg_match('/\bsrc\s*=/', $attrs)) {
                 $result->warning($filePath, "<native:image> without 'src' attribute", $line);
             }
         }
