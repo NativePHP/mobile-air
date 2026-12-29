@@ -86,7 +86,13 @@ enum DialogFunctions {
                     })
                 }
 
-                root.present(alert, animated: true)
+                // The topmost controller: a modal or a sheet sits above the
+                // root, and UIKit refuses to present from below it.
+                var presenter = root
+                while let presented = presenter.presentedViewController, !presented.isBeingDismissed {
+                    presenter = presented
+                }
+                presenter.present(alert, animated: true)
             }
 
             return [:]
