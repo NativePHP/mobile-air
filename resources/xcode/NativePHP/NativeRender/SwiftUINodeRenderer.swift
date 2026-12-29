@@ -627,9 +627,9 @@ struct ResolvedNodeView: View, Equatable {
 /// (`NativeUINode.keepsState`: a field, an image, a list, a menu, or anything
 /// holding one) always gets the `stable` layers, used or not, so its
 /// background, border, shadow, opacity and visibility change without a
-/// rebuild, as they did before. Clip, glass, glow, blur, gestures, selection,
-/// transitions and animation already rebuilt a node when they came or went.
-/// Everything else can't lose anything by being built again.
+/// rebuild, as they did before. Corners, clip, glass, glow, blur, gestures,
+/// selection, transitions and animation already rebuilt a node when they came
+/// or went. Everything else can't lose anything by being built again.
 struct NodeDecorations: OptionSet {
     let rawValue: UInt32
 
@@ -674,8 +674,7 @@ struct NodeDecorations: OptionSet {
             || props.has("bg_sv") {
             insert(.fill)
         }
-        if (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv")
-            || node.layout?.overflow == NodeOverflow.hidden {
+        if Self.clips(node) {
             insert(.clip)
         }
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
@@ -739,6 +738,24 @@ struct NodeDecorations: OptionSet {
             insert(.layoutAnimation)
         }
     }
+
+    /// Whether a node cuts off what hangs over its edges. A rounded box
+    /// does with `overflow-hidden`, and when it takes a tap, just as
+    /// on Android. Other rounded nodes, like an image, always do.
+    private static func clips(_ node: NativeUINode) -> Bool {
+        if node.layout?.overflow == NodeOverflow.hidden { return true }
+
+        let isTappable = node.onPress != 0 || node.onLongPress != 0
+
+        return isRounded(style: node.style, props: node.props) && (isTappable || !boxes.contains(node.type))
+    }
+
+    /// Whether a node has rounded corners, also while a bound radius is 0.
+    static func isRounded(style: NodeStyle?, props: GenericProps) -> Bool {
+        (style?.borderRadius ?? 0) > 0 || props.has("radius_tl") || props.has("border-radius_sv")
+    }
+
+    private static let boxes: Set<String> = ["column", "row", "stack", "pressable", "gesture_area", "sticky_header"]
 }
 
 extension View {
