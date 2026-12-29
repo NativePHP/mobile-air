@@ -44,6 +44,13 @@ struct FlexReverseTests {
         #expect(!resolved.props.has("flex_reverse"))
     }
 
+    @Test func aReversedLineKeepsItsArrival() {
+        let node = line(["flex_reverse": true])
+        node.arrival = NodeArrival(delay: 0)
+
+        #expect(node.resolved(forWidth: 390).arrival === node.arrival)
+    }
+
     @Test func aPlainLineIsLeftAsItIs() {
         let node = line([:])
 

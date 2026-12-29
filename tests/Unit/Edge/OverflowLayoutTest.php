@@ -7,9 +7,9 @@ use Native\Mobile\Edge\NativeElementCollector;
 beforeEach(fn () => NativeElementCollector::reset());
 afterEach(fn () => NativeElementCollector::reset());
 
-// overflow-hidden rides the layout's own overflow byte, which a scroll
-// view already sends as 2, so a renderer that has not learned it draws
-// the node as it did before.
+// An overflow class is a number in the layout: 1 cuts off what hangs
+// over the edges, 0 lets it show. A scroll view is sent with a 2,
+// whatever overflow class it is given, so it can still scroll.
 
 function collectOverflow(string $type, string $class): array
 {
@@ -44,14 +44,14 @@ it('streams overflow-hidden as it sends it otherwise', function (string $type) {
     expect(array_column($layouts, 'overflow'))->toBe([1, 1]);
 })->with(['column', 'row', 'stack', 'pressable']);
 
-it('keeps a scroll view at 2 when its classes name no overflow', function () {
+it('keeps a scroll view at 2, whatever its classes say', function (string $class) {
     // The second node streamed is the one opened with children; a
-    // scroll view streamed as a leaf has never been given its 2.
-    $opened = streamClassNodes('scroll_view', 'p-4')[1]['layout'];
+    // scroll view streamed as a leaf has never been given a 2.
+    $opened = streamClassNodes('scroll_view', $class)[1]['layout'];
 
-    expect(collectOverflow('scroll_view', 'p-4')['layout']['overflow'])->toBe(2)
+    expect(collectOverflow('scroll_view', $class)['layout']['overflow'])->toBe(2)
         ->and($opened['overflow'])->toBe(2);
-});
+})->with(['p-4', 'overflow-hidden']);
 
 it('hides overflow at a breakpoint, and shows it again there', function (string $class, ?int $base, int $wide) {
     $tree = collectOverflow('column', $class);

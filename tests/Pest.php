@@ -82,9 +82,9 @@ function renderEdgeTree(string $blade, array $data = []): array
 }
 
 /**
- * Stream a leaf and a container of `$type` with `$class` into the stand-ins
- * for the C writer, and return the layout and props each was written with,
- * so a class can be checked on the streaming path as on the default one.
+ * Stream a leaf and a container of `$type` with `$class` to the C writer's
+ * stand-ins, and return the layout and props each one was written with,
+ * so a class is checked on the streaming path as on the default one.
  *
  * @return list<array{layout: array, props: array}>
  */
