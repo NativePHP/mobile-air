@@ -273,6 +273,9 @@ class GenericProps(private val map: Map<String, Any> = emptyMap()) {
      */
     fun with(key: String, value: Any): GenericProps = GenericProps(map + (key to value))
 
+    /** Copy without [key]. */
+    fun without(key: String): GenericProps = GenericProps(map - key)
+
     val isEmpty: Boolean get() = map.isEmpty()
 
     override fun equals(other: Any?): Boolean {
@@ -339,6 +342,15 @@ data class NativeUINode(
      */
     @Transient val hasResponsiveChildren: Boolean = children.any { it.variants.isNotEmpty() }
 
+    /**
+     * True when the node lays its children out from the end of its line
+     * (`flex-row-reverse`, `flex-col-reverse`) and has not been resolved
+     * yet. [resolved] turns it into a node that is not.
+     */
+    @Transient val reversesLine: Boolean = props.getBool("flex_reverse")
+
+    private val isInLine: Boolean get() = layout?.positionType != PositionType.ABSOLUTE && type != "top_bar_action"
+
     /** The room between its children, which may follow a shared value. */
     val gap: Float
         get() {
@@ -364,9 +376,13 @@ data class NativeUINode(
      * anywhere in reach — the common case — return `this` after one branch.
      * Variants are cumulative (mobile-first), so the winner already carries
      * every narrower breakpoint's overrides.
+     *
+     * A node whose winner has `flex_reverse` comes back with its line
+     * already reversed (see [reversingLine]), so a container draws
+     * it without knowing that it was reversed at all.
      */
     fun resolved(width: Float): NativeUINode {
-        if (variants.isEmpty() && !hasResponsiveChildren) return this
+        if (variants.isEmpty() && !hasResponsiveChildren && !reversesLine) return this
 
         val winner = winningVariant(width)
         val key = StringBuilder().append(winner)
@@ -386,7 +402,7 @@ data class NativeUINode(
             }
             if (childrenChanged) resolvedChildren = copy
         }
-        if (winner < 0 && !childrenChanged) return this
+        if (winner < 0 && !childrenChanged && !reversesLine) return this
         val cacheKey = key.toString()
         resolvedCache[cacheKey]?.let { return it }
 
@@ -395,9 +411,37 @@ data class NativeUINode(
             id, type, v?.layout ?: layout, v?.style ?: style, v?.props ?: props,
             onPress, onLongPress, resolvedChildren
         )
-        node.arrival = arrival
-        resolvedCache[cacheKey] = node
-        return node
+        val resolved = if (node.reversesLine) node.reversingLine() else node
+        resolved.arrival = arrival
+        resolvedCache[cacheKey] = resolved
+        return resolved
+    }
+
+    /**
+     * The node with its line run from the end, as CSS draws a reversed
+     * row or column: the children in reverse order, and `justify-start`
+     * and `justify-end` swapped, while centre and the spaced ones stay.
+     * The children keep their ids, so the state of each goes with it.
+     * `flex_reverse` is dropped, so resolving it again changes nothing.
+     * A line that wraps breaks from its last child, which CSS does not.
+     */
+    private fun reversingLine(): NativeUINode {
+        val base = layout ?: NodeLayout.EMPTY
+        val justify = when (base.justifyContent) {
+            JustifyContent.START -> JustifyContent.END
+            JustifyContent.END -> JustifyContent.START
+            else -> base.justifyContent
+        }
+        // Only the line itself turns round. An absolute child and the items
+        // of a menu keep their places in the list, so a badge that comes
+        // last stays on top, and a menu still opens in its own order.
+        val line = children.filter { it.isInLine }.asReversed().iterator()
+
+        return copy(
+            layout = base.copy(justifyContent = justify),
+            props = props.without("flex_reverse"),
+            children = children.map { if (it.isInLine) line.next() else it },
+        )
     }
 
     /** Index of the widest variant whose min fits [width], or -1. */

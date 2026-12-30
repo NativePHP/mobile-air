@@ -22,6 +22,16 @@ final class SecondTailwindWarningScreen extends NativeComponent
     }
 }
 
+final class DesktopVariantWarningScreen extends NativeComponent
+{
+    public function render(): View
+    {
+        return view('tailwind-warning-desktop');
+    }
+}
+
+const DESKTOP_VARIANT_CLASSES = 'macos:bg-red-500 windows:p-4 linux:flex-row md:macos:p-8 dark:linux:bg-black';
+
 beforeEach(function () {
     $viewPath = __DIR__.'/views';
     if (! is_dir($viewPath)) {
@@ -37,6 +47,10 @@ beforeEach(function () {
         $viewPath.'/tailwind-warning-second.blade.php',
         '<native:column class="animate-pulse truncate ios:bg-red-500"><native:text>Second</native:text></native:column>'
     );
+    file_put_contents(
+        $viewPath.'/tailwind-warning-desktop.blade.php',
+        '<native:column class="truncate '.DESKTOP_VARIANT_CLASSES.'"><native:text>Desktop</native:text></native:column>'
+    );
 
     TailwindParser::clearCache();
 });
@@ -47,6 +61,7 @@ afterEach(function () {
 
     @unlink(__DIR__.'/views/tailwind-warning-first.blade.php');
     @unlink(__DIR__.'/views/tailwind-warning-second.blade.php');
+    @unlink(__DIR__.'/views/tailwind-warning-desktop.blade.php');
 });
 
 it('warns once per view with the unique unsupported classes in debug mode', function () {
@@ -103,6 +118,37 @@ it('attributes cached unsupported classes to every view that uses them', functio
     Log::shouldHaveReceived('warning')
         ->with('NativePHP EDGE dropped unsupported Tailwind classes.', [
             'view' => 'cached-tailwind-second',
+            'classes' => ['truncate'],
+        ])
+        ->once();
+});
+
+it('does not report a desktop platform variant as unsupported on a phone', function () {
+    config()->set('app.debug', true);
+    Log::spy();
+
+    Native::test(DesktopVariantWarningScreen::class, platform: 'android');
+
+    Log::shouldHaveReceived('warning')
+        ->with('NativePHP EDGE dropped unsupported Tailwind classes.', [
+            'view' => 'tailwind-warning-desktop',
+            'classes' => ['truncate'],
+        ])
+        ->once();
+});
+
+it('does not report a desktop platform variant on the streaming path either', function () {
+    config()->set('app.debug', true);
+    Log::spy();
+    TailwindParser::setPlatform('ios');
+
+    TailwindParser::beginViewDiagnostics('streamed-desktop-variants');
+    streamClassNodes('column', 'truncate '.DESKTOP_VARIANT_CLASSES);
+    TailwindParser::endViewDiagnostics();
+
+    Log::shouldHaveReceived('warning')
+        ->with('NativePHP EDGE dropped unsupported Tailwind classes.', [
+            'view' => 'streamed-desktop-variants',
             'classes' => ['truncate'],
         ])
         ->once();

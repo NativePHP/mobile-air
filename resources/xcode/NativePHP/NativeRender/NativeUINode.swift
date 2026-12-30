@@ -198,6 +198,13 @@ final class NativeUINode: Identifiable, Equatable {
     /// keeps that a single branch for the common variant-free subtree.
     let hasResponsiveChildren: Bool
 
+    /// True when the node lays its children out from the end of its line
+    /// (`flex-row-reverse`, `flex-col-reverse`) and has not been resolved
+    /// yet. `resolved(forWidth:)` turns it into a node that is not.
+    let reversesLine: Bool
+
+    private var isInLine: Bool { layout?.positionType != PositionType.absolute && type != "top_bar_action" }
+
     /// When the node was added, if it has an `enter`. Set before the tree
     /// is shown (see `NodeArrival.mark`).
     var arrival: NodeArrival?
@@ -276,6 +283,7 @@ final class NativeUINode: Identifiable, Equatable {
         self.children = children
         self.variants = variants
         self.hasResponsiveChildren = children.contains { !$0.variants.isEmpty }
+        self.reversesLine = props.getBool("flex_reverse")
     }
 
     func copy(children: [NativeUINode]? = nil) -> NativeUINode {
@@ -291,8 +299,12 @@ final class NativeUINode: Identifiable, Equatable {
     /// node has no variants — the common case, which costs one branch).
     /// Mobile-first like Tailwind: variants are cumulative, so the
     /// winner already carries every narrower breakpoint's overrides.
+    ///
+    /// A node whose winner has `flex_reverse` comes back with its line
+    /// already reversed (see `reversingLine()`), so a container draws
+    /// it without knowing that it was reversed at all.
     func resolved(forWidth width: CGFloat) -> NativeUINode {
-        guard !variants.isEmpty || hasResponsiveChildren else { return self }
+        guard !variants.isEmpty || hasResponsiveChildren || reversesLine else { return self }
 
         let winner = winningVariant(forWidth: width)
         var key = "\(winner)"
@@ -308,7 +320,7 @@ final class NativeUINode: Identifiable, Equatable {
                 }
             }
         }
-        guard winner >= 0 || childrenChanged else { return self }
+        guard winner >= 0 || childrenChanged || reversesLine else { return self }
         if let cached = resolvedCache[key] { return cached }
 
         let variant = winner >= 0 ? variants[winner] : nil
@@ -320,9 +332,41 @@ final class NativeUINode: Identifiable, Equatable {
             onPress: onPress, onLongPress: onLongPress,
             children: resolvedChildren
         )
-        node.arrival = arrival
-        resolvedCache[key] = node
-        return node
+        let resolved = node.reversesLine ? node.reversingLine() : node
+        resolved.arrival = arrival
+        resolvedCache[key] = resolved
+        return resolved
+    }
+
+    /// The node with its line run from the end, as CSS draws a reversed
+    /// row or column: the children in reverse order, and `justify-start`
+    /// and `justify-end` swapped, while centre and the spaced ones stay.
+    /// The children keep their ids, so the state of each goes with it.
+    /// `flex_reverse` is dropped, so resolving it again changes nothing.
+    /// A line that wraps breaks from its last child, which CSS does not.
+    private func reversingLine() -> NativeUINode {
+        let base = layout ?? NodeLayout.empty
+        let justify = switch base.justifyContent {
+        case JustifyContent.start: JustifyContent.end
+        case JustifyContent.end: JustifyContent.start
+        default: base.justifyContent
+        }
+        var map = props.rawMap
+        map.removeValue(forKey: "flex_reverse")
+
+        // Only the line itself turns round. An absolute child and the items
+        // of a menu keep their places in the list, so a badge that comes
+        // last stays on top, and a menu still opens in its own order.
+        var line = children.filter(\.isInLine)
+
+        return NativeUINode(
+            id: id, type: type,
+            layout: base.applying(["justify_content": justify]),
+            style: style,
+            props: GenericProps(map),
+            onPress: onPress, onLongPress: onLongPress,
+            children: children.map { $0.isInLine ? line.removeLast() : $0 }
+        )
     }
 
     /// Index of the widest variant whose min fits `width`, or -1.

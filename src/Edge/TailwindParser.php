@@ -140,6 +140,13 @@ class TailwindParser
         return System::platform();
     }
 
+    /**
+     * The platforms a class may name as a variant. A desktop one never
+     * matches on a phone, so a view shared with a desktop app drops
+     * such a class quietly, the way `android:` drops one on iOS.
+     */
+    private const PLATFORM_VARIANTS = ['ios', 'android', 'macos', 'windows', 'linux'];
+
     private const COLORS = [
         'slate' => [
             50 => '#F8FAFC', 100 => '#F1F5F9', 200 => '#E2E8F0', 300 => '#CBD5E1',
@@ -555,7 +562,7 @@ class TailwindParser
      */
     private static function isInactivePlatformVariant(string $class): bool
     {
-        $targets = array_values(array_intersect(explode(':', $class), ['ios', 'android']));
+        $targets = array_values(array_intersect(explode(':', $class), self::PLATFORM_VARIANTS));
 
         return $targets !== [] && ! in_array(self::currentPlatform(), $targets, true);
     }
@@ -641,15 +648,14 @@ class TailwindParser
         // a no-op on iOS, leaving any unprefixed bg class to win).
         // Composes with `dark:` either way: `ios:dark:foo` and
         // `dark:ios:foo` both work via the recursive parse.
-        if (str_starts_with($class, 'ios:')) {
-            return self::currentPlatform() === 'ios'
-                ? self::parseClass(substr($class, 4))
-                : null;
-        }
-        if (str_starts_with($class, 'android:')) {
-            return self::currentPlatform() === 'android'
-                ? self::parseClass(substr($class, 8))
-                : null;
+        foreach (self::PLATFORM_VARIANTS as $variant) {
+            $prefix = $variant.':';
+
+            if (str_starts_with($class, $prefix)) {
+                return self::currentPlatform() === $variant
+                    ? self::parseClass(substr($class, strlen($prefix)))
+                    : null;
+            }
         }
 
         // Dark mode variant: dark:class-name
@@ -733,8 +739,13 @@ class TailwindParser
         return match (true) {
             // Direction — lets any container (notably pressable, which
             // defaults to column) flip axis via class, matching web flexbox.
-            $class === 'flex-row', $class === 'flex-row-reverse' => ['flexDirection' => 1],
-            $class === 'flex-col', $class === 'flex-col-reverse' => ['flexDirection' => 0],
+            // A reversed line is 2 for a column and 3 for a row, in one
+            // key with the plain ones, so the last class wins, and a
+            // breakpoint's `flex-row` undoes a reversed base too.
+            $class === 'flex-row' => ['flexDirection' => 1],
+            $class === 'flex-row-reverse' => ['flexDirection' => 3],
+            $class === 'flex-col' => ['flexDirection' => 0],
+            $class === 'flex-col-reverse' => ['flexDirection' => 2],
             $class === 'flex-1' => ['flexGrow' => 1, 'flexShrink' => 1, 'flexBasis' => 0],
             $class === 'flex-grow', $class === 'grow' => ['flexGrow' => 1],
             $class === 'flex-grow-0', $class === 'grow-0' => ['flexGrow' => 0],

@@ -264,11 +264,7 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         var applyAnimAlpha = false
         var animSkew = skewTarget
 
-        val darkOpacity = if (isDarkMode) node.props.getFloat("dark_opacity", 0f) else 0f
-        val literalOpacity = when {
-            darkOpacity > 0f -> darkOpacity
-            else -> node.style?.opacity ?: 1f
-        }
+        val literalOpacity = resolvedOpacity(node.style, node.props, isDarkMode)
 
         if (needsAnimLayer) {
             val targetOpacity = SharedValueStore.bound("opacity", node.props, node.props.getFloat("opacity", literalOpacity))

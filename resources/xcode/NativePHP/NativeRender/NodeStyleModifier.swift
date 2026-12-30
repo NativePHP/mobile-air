@@ -43,7 +43,7 @@ struct NodeStyleModifier: ViewModifier {
         let opacitySharedBound = !props.getString("opacity_sv", default: "").isEmpty
         let opacity = (animateDuration > 0 || animateLoop || opacitySharedBound)
             ? 1.0
-            : resolvedOpacity(dark: dark)
+            : Self.opacity(style: style, props: props, dark: dark)
 
         content
             // `bg-*` color sits BEHIND the content. When `glass` is also
@@ -51,7 +51,12 @@ struct NodeStyleModifier: ViewModifier {
             // a tint — that's what you want for `bg-red-500 glass` to
             // produce tinted glass.
             .nodeModifier(if: decorations.contains(.fill)) {
-                $0.background(backgroundFill(dark: dark))
+                $0.modifier(FillModifier(
+                    fill: backgroundFill(dark: dark),
+                    radius: radius,
+                    radii: radii,
+                    roundsCorners: !decorations.contains(.clip) && NodeDecorations.isRounded(style: style, props: props)
+                ))
             }
             // Corner clip BEFORE the glass. `.glassEffect(...)` renders into
             // its own effect layer and a `.clipShape` applied downstream of it
@@ -299,9 +304,10 @@ struct NodeStyleModifier: ViewModifier {
 
     // MARK: - Opacity
 
-    private func resolvedOpacity(dark: Bool) -> Double {
-        let darkOpacity = dark ? props.getFloat("dark_opacity") : 0
-        if darkOpacity > 0 { return Double(darkOpacity) }
+    /// The node's `dark:opacity-*` in the dark, its own opacity otherwise.
+    /// Read by key rather than by value, so `dark:opacity-0` hides it.
+    static func opacity(style: NodeStyle?, props: GenericProps, dark: Bool) -> Double {
+        if dark, props.has("dark_opacity") { return Double(props.getFloat("dark_opacity")) }
         return Double(style?.opacity ?? 1)
     }
 }
@@ -360,6 +366,34 @@ private struct BlurFilterModifier: ViewModifier {
             content.blur(radius: radius)
         } else {
             content
+        }
+    }
+}
+
+/// Rounds the background of a node whose content is not cut off. Any
+/// other gets a square one, for the clip to round, or to run into
+/// the safe area (see `backgroundFill`), as a shape would not.
+private struct FillModifier: ViewModifier {
+    let fill: AnyShapeStyle
+    let radius: CGFloat
+    let radii: RectangleCornerRadii?
+    let roundsCorners: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if roundsCorners {
+            // A view of its own, as `background(_:in:)` hands its shape on to
+            // what is in the node, where iOS 26 then rounds the background
+            // of a square child as well. Android and CSS don't do that.
+            content.background {
+                if let radii {
+                    UnevenRoundedRectangle(cornerRadii: radii).fill(fill)
+                } else {
+                    RoundedRectangle(cornerRadius: radius).fill(fill)
+                }
+            }
+        } else {
+            content.background(fill)
         }
     }
 }

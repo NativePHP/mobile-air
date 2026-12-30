@@ -146,6 +146,13 @@ fun nodeShape(radius: Float, props: GenericProps): RoundedCornerShape =
         RoundedCornerShape(0.dp)
     }
 
+/**
+ * The node's `dark:opacity-*` in the dark, its own opacity otherwise.
+ * Read by key rather than by value, so `dark:opacity-0` hides it.
+ */
+internal fun resolvedOpacity(style: NodeStyle?, props: GenericProps, isDarkMode: Boolean): Float =
+    if (isDarkMode && props.has("dark_opacity")) props.getFloat("dark_opacity", 1f) else style?.opacity ?: 1f
+
 fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boolean): Modifier {
     if (style == null) return this
     if (BOUND_STYLES.any { props.has(it) }) return boundNodeStyle(style, props, isDarkMode)
@@ -281,8 +288,7 @@ fun Modifier.nodeStyle(style: NodeStyle?, props: GenericProps, isDarkMode: Boole
 internal fun Modifier.nodeBlur(radius: Float): Modifier = blur(radius.dp)
 
 internal fun Modifier.nodeOpacity(style: NodeStyle, props: GenericProps, isDarkMode: Boolean): Modifier {
-    val darkOpacity = if (isDarkMode) props.getFloat("dark_opacity", 0f) else 0f
-    val opacity = if (darkOpacity > 0f) darkOpacity else style.opacity
+    val opacity = resolvedOpacity(style, props, isDarkMode)
     return if (opacity < 1f && opacity >= 0f) alpha(opacity) else this
 }
 
