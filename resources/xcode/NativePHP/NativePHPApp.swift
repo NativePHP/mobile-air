@@ -145,7 +145,7 @@ struct NativePHPApp: App {
         }
 
         if ephemeral_php_is_booted() == 0 {
-            let bootstrap = AppUpdateManager.shared.getAppPath() + "/vendor/nativephp/mobile/bootstrap/ios/persistent.php"
+            let bootstrap = AppUpdateManager.bootstrapPath(in: AppUpdateManager.shared.getAppPath(), script: "persistent.php")
 
             guard ephemeral_php_boot(bootstrap) == 0 else {
                 return nil
@@ -582,7 +582,7 @@ struct NativePHPApp: App {
         let argc = Int32(argv.count)
 
         let appPath = AppUpdateManager.shared.getAppPath()
-        let phpFilePath = appPath + "/vendor/nativephp/mobile/bootstrap/ios/native.php"
+        let phpFilePath = AppUpdateManager.bootstrapPath(in: appPath, script: "native.php")
 
         NativeLog.debug()
         NativeLog.debug("=== FORWARDING REQUEST TO LARAVEL ===")
@@ -906,7 +906,7 @@ struct NativePHPApp: App {
         let argc = Int32(argv.count)
 
         let appPath = AppUpdateManager.shared.getAppPath()
-        let phpFilePath = appPath + "/vendor/nativephp/mobile/bootstrap/ios/artisan.php"
+        let phpFilePath = AppUpdateManager.bootstrapPath(in: appPath, script: "artisan.php")
 
         PHPIni.noteStartup()
 

@@ -189,7 +189,7 @@ final class PHPQueueWorker {
 
     private func workerLoop(done: DispatchSemaphore) {
         let appPath = AppUpdateManager.shared.getAppPath()
-        let bootstrapPath = appPath + "/vendor/nativephp/mobile/bootstrap/ios/persistent.php"
+        let bootstrapPath = AppUpdateManager.bootstrapPath(in: appPath, script: "persistent.php")
 
         // Each pass boots a context, works until idle, and shuts it down. A
         // wake that lands while it shuts down starts another pass on this

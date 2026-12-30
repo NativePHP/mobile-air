@@ -14,6 +14,7 @@ use Native\Mobile\Support\BuildFingerprint;
 use Native\Mobile\Support\BuildState;
 use Native\Mobile\Support\BundleExclusions;
 use Native\Mobile\Support\BundleFileManager;
+use Native\Mobile\Support\MobilePackage;
 use Symfony\Component\Process\Process as SymfonyProcess;
 
 trait PreparesBuild
@@ -294,7 +295,7 @@ trait PreparesBuild
 
             $this->logToFile('  Config excludes: '.(implode(', ', $configExcludes) ?: '(none)').' — bundled defaults in BundleExclusions');
 
-            $srcDir = base_path('vendor/nativephp/mobile/bootstrap/android');
+            $srcDir = base_path(MobilePackage::vendorPath('bootstrap/android'));
 
             $this->logToFile('  Copying Laravel source...');
             // The copy restores BundleExclusions::REQUIRED_DIRECTORIES on the
@@ -610,8 +611,8 @@ trait PreparesBuild
 
             // Always exclude these directories
             if ($shouldExclude ||
-                Str::startsWith($relativePath, 'vendor/nativephp/mobile/resources') ||
-                Str::startsWith($relativePath, 'vendor/nativephp/mobile/vendor') ||
+                Str::startsWith($relativePath, ['vendor/nativephp/mobile/resources', 'vendor/supernative/mobile/resources']) ||
+                Str::startsWith($relativePath, ['vendor/nativephp/mobile/vendor', 'vendor/supernative/mobile/vendor']) ||
                 Str::startsWith($relativePath, 'vendor/endroid') ||
                 Str::startsWith($relativePath, '.idea') ||
                 Str::startsWith($relativePath, 'output') ||

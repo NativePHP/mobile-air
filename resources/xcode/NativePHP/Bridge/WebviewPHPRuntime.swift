@@ -108,7 +108,7 @@ final class WebviewPHPRuntime {
             }
 
             let appPath = AppUpdateManager.shared.getAppPath()
-            let scriptPath = appPath + "/vendor/nativephp/mobile/bootstrap/ios/native.php"
+            let scriptPath = AppUpdateManager.bootstrapPath(in: appPath, script: "native.php")
             let cookieHeader = request.header("Cookie") ?? ""
             let contentType = request.header("Content-Type") ?? ""
             let headerBlock = request.headerBlock
@@ -175,7 +175,7 @@ final class WebviewPHPRuntime {
         }
 
         let appPath = AppUpdateManager.shared.getAppPath()
-        let bootstrap = appPath + "/vendor/nativephp/mobile/bootstrap/ios/persistent.php"
+        let bootstrap = AppUpdateManager.bootstrapPath(in: appPath, script: "persistent.php")
         state.handle = _webview_php_start(bootstrap)
         // Leave the door open on failure — the next request retries rather
         // than leaving the webview permanently dead.

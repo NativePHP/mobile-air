@@ -1018,6 +1018,9 @@ class BuildIosAppCommand extends Command
             ." 'vendor/nativephp/mobile/resources/*'"
             ." 'vendor/*/vendor/nativephp/mobile/resources/*'"
             ." 'vendor/nativephp/mobile/vendor/*'"
+            ." 'vendor/supernative/mobile/resources/*'"
+            ." 'vendor/*/vendor/supernative/mobile/resources/*'"
+            ." 'vendor/supernative/mobile/vendor/*'"
             ." 'vendor/endroid/*'";
 
         // -9 max compression for release; -0 (stored) in debug for faster

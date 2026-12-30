@@ -522,6 +522,19 @@ class AppUpdateManager {
         NativeLog.debug("🧹 Cleared compiled caches after extraction")
     }
 
+    /// Where the app keeps one of the package's bootstrap scripts. The package
+    /// is published as nativephp/mobile and, since the rename, as
+    /// supernative/mobile, and its vendor folder follows the name.
+    static func bootstrapPath(in appPath: String, script: String) -> String {
+        let renamed = appPath + "/vendor/supernative/mobile/bootstrap/ios/" + script
+
+        if FileManager.default.fileExists(atPath: renamed) {
+            return renamed
+        }
+
+        return appPath + "/vendor/nativephp/mobile/bootstrap/ios/" + script
+    }
+
     #if NATIVEPHP_OTA
     private func isValidApp(at path: String) -> Bool {
         let envFile = path + "/.env"
@@ -531,7 +544,7 @@ class AppUpdateManager {
         // and an OTA could never apply. A bundle built before the rename is
         // still a valid app, so both names are accepted.
         let bootstraps = [
-            path + "/vendor/nativephp/mobile/bootstrap/ios/native.php",
+            Self.bootstrapPath(in: path, script: "native.php"),
             path + "/vendor/nativephp/mobile-lite/bootstrap/ios/native.php",
         ]
 

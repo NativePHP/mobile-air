@@ -696,4 +696,43 @@ class PluginDiscoveryTest extends TestCase
         $this->assertCount(1, $pluginsWithIos);
         $this->assertEquals('vendor/with-ios', $pluginsWithIos->first()->name);
     }
+
+    /**
+     * @test
+     *
+     * A plugin published under the SuperNative name has a new composer type,
+     * and can name its manifest supernative.json.
+     */
+    public function it_discovers_plugins_under_the_supernative_name(): void
+    {
+        $this->files->ensureDirectoryExists($this->testBasePath.'/vendor/composer');
+        $this->files->put($this->testBasePath.'/vendor/composer/installed.json', json_encode([
+            'packages' => [
+                ['name' => 'supernative/mobile-one', 'version' => '5.0.0', 'type' => 'supernative-plugin'],
+                ['name' => 'supernative/mobile-two', 'version' => '5.0.0', 'type' => 'supernative-ui-plugin'],
+                [
+                    'name' => 'supernative/mobile-three',
+                    'version' => '5.0.0',
+                    'type' => 'supernative-plugin',
+                    'extra' => ['supernative' => ['manifest' => 'native/plugin.json']],
+                ],
+            ],
+        ]));
+
+        $fixture = __DIR__.'/../../Fixtures/plugins/valid-plugin/nativephp.json';
+        foreach (['mobile-one/supernative.json', 'mobile-two/nativephp.json', 'mobile-three/native/plugin.json'] as $manifest) {
+            $path = $this->testBasePath.'/vendor/supernative/'.$manifest;
+            $this->files->ensureDirectoryExists(dirname($path));
+            $this->files->copy($fixture, $path);
+        }
+
+        $plugins = $this->discovery->discoverAll();
+
+        $this->assertSame(
+            ['supernative/mobile-one', 'supernative/mobile-two', 'supernative/mobile-three'],
+            $plugins->pluck('name')->all()
+        );
+        $this->assertTrue($plugins[0]->isSystemPlugin());
+        $this->assertTrue($plugins[1]->isUiPlugin());
+    }
 }

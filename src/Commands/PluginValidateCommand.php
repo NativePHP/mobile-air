@@ -4,7 +4,9 @@ namespace Native\Mobile\Commands;
 
 use Illuminate\Console\Command;
 use Illuminate\Filesystem\Filesystem;
+use Native\Mobile\Plugins\Plugin;
 use Native\Mobile\Plugins\PluginManifest;
+use Native\Mobile\Support\MobilePackage;
 
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\info;
@@ -68,9 +70,8 @@ class PluginValidateCommand extends Command
         $installed = json_decode($this->files->get($installedPath), true);
         $packages = $installed['packages'] ?? $installed;
 
-        $validTypes = ['nativephp-plugin', 'nativephp-ui-plugin'];
-        $plugins = collect($packages)->filter(function ($package) use ($validTypes) {
-            return in_array($package['type'] ?? null, $validTypes, true);
+        $plugins = collect($packages)->filter(function ($package) {
+            return in_array($package['type'] ?? null, Plugin::TYPES, true);
         });
 
         if ($plugins->isEmpty()) {
@@ -97,7 +98,7 @@ class PluginValidateCommand extends Command
         $this->warnings = [];
         $this->platformRequirements = [];
         $this->pluginName = $name ?? basename($path);
-        $this->isFirstParty = str_starts_with($this->pluginName, 'nativephp/');
+        $this->isFirstParty = MobilePackage::isFirstParty($this->pluginName);
 
         $this->validateComposerJson($path);
         $this->validateNativephpJson($path);
@@ -134,13 +135,12 @@ class PluginValidateCommand extends Command
         }
 
         // Check type
-        $validTypes = ['nativephp-plugin', 'nativephp-ui-plugin'];
-        if (! in_array($composer['type'] ?? null, $validTypes, true)) {
-            $this->errors[] = 'composer.json "type" must be "nativephp-plugin" or "nativephp-ui-plugin"';
+        if (! in_array($composer['type'] ?? null, Plugin::TYPES, true)) {
+            $this->errors[] = 'composer.json "type" must be one of: '.implode(', ', Plugin::TYPES);
         }
 
         // Check nativephp extra
-        if (empty($composer['extra']['nativephp']['manifest'])) {
+        if (empty($composer['extra']['nativephp']['manifest']) && empty($composer['extra']['supernative']['manifest'])) {
             $this->warnings[] = 'composer.json missing extra.nativephp.manifest';
         }
 
@@ -153,7 +153,7 @@ class PluginValidateCommand extends Command
 
     protected function validateNativephpJson(string $path): void
     {
-        $manifestPath = $path.'/nativephp.json';
+        $manifestPath = PluginManifest::pathIn($path);
 
         if (! $this->files->exists($manifestPath)) {
             $this->errors[] = 'Missing nativephp.json manifest';
@@ -173,7 +173,7 @@ class PluginValidateCommand extends Command
             }
 
         } catch (\Exception $e) {
-            $this->errors[] = 'Invalid nativephp.json: '.$e->getMessage();
+            $this->errors[] = 'Invalid '.basename($manifestPath).': '.$e->getMessage();
         }
     }
 
@@ -234,7 +234,7 @@ class PluginValidateCommand extends Command
             return;
         }
 
-        $manifestPath = $path.'/nativephp.json';
+        $manifestPath = PluginManifest::pathIn($path);
 
         if (! $this->files->exists($manifestPath)) {
             return;
@@ -328,7 +328,7 @@ class PluginValidateCommand extends Command
 
     protected function validateHooks(string $path): void
     {
-        $manifestPath = $path.'/nativephp.json';
+        $manifestPath = PluginManifest::pathIn($path);
 
         if (! $this->files->exists($manifestPath)) {
             return;
@@ -371,7 +371,7 @@ class PluginValidateCommand extends Command
 
     protected function validateAssets(string $path): void
     {
-        $manifestPath = $path.'/nativephp.json';
+        $manifestPath = PluginManifest::pathIn($path);
 
         if (! $this->files->exists($manifestPath)) {
             return;

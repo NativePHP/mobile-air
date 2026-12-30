@@ -5,6 +5,7 @@ namespace Native\Mobile\Concerns;
 use GuzzleHttp\Exception\TransferException;
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\MobilePackage;
 use Native\Mobile\Support\PhpBinaries;
 use Native\Mobile\Support\TransferFailure;
 use ZipArchive;
@@ -53,7 +54,7 @@ trait InstallsAndroid
 
         File::ensureDirectoryExists($androidPath);
 
-        $source = base_path('vendor/nativephp/mobile/resources/androidstudio');
+        $source = base_path(MobilePackage::vendorPath('resources/androidstudio'));
 
         $this->components->task('Creating Android project', fn () => $this->platformOptimizedCopy($source, $androidPath));
     }

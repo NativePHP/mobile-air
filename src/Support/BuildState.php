@@ -157,8 +157,8 @@ class BuildState
     private static function packageVersion(): string
     {
         try {
-            return InstalledVersions::getPrettyVersion('nativephp/mobile')
-                .'@'.InstalledVersions::getReference('nativephp/mobile');
+            return InstalledVersions::getPrettyVersion(MobilePackage::name())
+                .'@'.InstalledVersions::getReference(MobilePackage::name());
         } catch (\Throwable) {
             return 'unknown';
         }

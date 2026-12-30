@@ -5,6 +5,7 @@ namespace Native\Mobile\Commands;
 use Composer\InstalledVersions;
 use Illuminate\Console\Command;
 use Native\Mobile\Plugins\PluginRegistry;
+use Native\Mobile\Support\MobilePackage;
 
 class DebugCommand extends Command
 {
@@ -38,7 +39,7 @@ class DebugCommand extends Command
         $version = 'Unknown';
 
         try {
-            $version = InstalledVersions::getPrettyVersion('nativephp/mobile') ?? 'Unknown';
+            $version = InstalledVersions::getPrettyVersion(MobilePackage::name()) ?? 'Unknown';
         } catch (\Exception $e) {
             // Ignore
         }

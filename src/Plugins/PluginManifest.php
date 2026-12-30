@@ -12,6 +12,13 @@ class PluginManifest implements JsonSerializable
      */
     public const PLATFORMS = ['android', 'ios'];
 
+    /**
+     * What a manifest can be called, the new name first.
+     *
+     * @var list<string>
+     */
+    public const FILENAMES = ['supernative.json', 'nativephp.json'];
+
     public readonly string $namespace;
 
     /**
@@ -38,6 +45,32 @@ class PluginManifest implements JsonSerializable
     public readonly array $secrets;
 
     public readonly array $components;
+
+    /**
+     * Where a plugin keeps its manifest: the path its composer.json names, or
+     * the first of FILENAMES that exists. Falls back to nativephp.json, so the
+     * path can go into a "not found" message.
+     *
+     * @param  array<string, mixed>  $composer
+     */
+    public static function pathIn(string $pluginPath, array $composer = []): string
+    {
+        $declared = $composer['extra']['supernative']['manifest']
+            ?? $composer['extra']['nativephp']['manifest']
+            ?? null;
+
+        if ($declared !== null) {
+            return $pluginPath.'/'.$declared;
+        }
+
+        foreach (self::FILENAMES as $filename) {
+            if (is_file($pluginPath.'/'.$filename)) {
+                return $pluginPath.'/'.$filename;
+            }
+        }
+
+        return $pluginPath.'/nativephp.json';
+    }
 
     public function __construct(array $data)
     {
