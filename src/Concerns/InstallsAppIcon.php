@@ -111,8 +111,41 @@ trait InstallsAppIcon
     {
         $this->logToFile('Installing Android icon...');
         $iconPath = public_path('icon.png');
+        $resDir = base_path('nativephp/android/app/src/main/res/');
+        $monochrome = public_path('icon-monochrome.png');
+        $hasIcon = File::exists($iconPath);
+        $hasMask = $hasIcon && File::exists($monochrome) && @imagecreatefrompng($monochrome) !== false;
 
-        if (! File::exists($iconPath)) {
+        // Only manage our own Android 13 overrides. Leave custom launcher XML alone.
+        $marker = '<!-- NativePHP themed icon -->';
+        $installMask = false;
+        foreach (['ic_launcher', 'ic_launcher_round'] as $name) {
+            $source = $resDir."mipmap-anydpi-v26/{$name}.xml";
+            $target = $resDir."mipmap-anydpi-v33/{$name}.xml";
+            if (File::exists($target) && ! str_contains(File::get($target), $marker)) {
+                continue;
+            }
+
+            $xml = $hasMask && File::exists($source) ? File::get($source) : '';
+            if (! str_contains($xml, '</adaptive-icon>') || str_contains($xml, '<monochrome')) {
+                File::delete($target);
+
+                continue;
+            }
+
+            File::ensureDirectoryExists(dirname($target));
+            $layer = '<monochrome android:drawable="@mipmap/nativephp_ic_launcher_monochrome"/>';
+            File::put($target, str_replace('</adaptive-icon>', "    {$marker}\n    {$layer}\n</adaptive-icon>", $xml));
+            $installMask = true;
+        }
+
+        if (! $installMask) {
+            foreach (['png', 'webp'] as $extension) {
+                File::delete(File::glob($resDir."mipmap-*/nativephp_ic_launcher_monochrome.{$extension}"));
+            }
+        }
+
+        if (! $hasIcon) {
             $this->logToFile('  No icon.png found at public/icon.png, skipping');
 
             return;
@@ -120,7 +153,6 @@ trait InstallsAppIcon
 
         $this->logToFile("  Source icon: $iconPath");
 
-        $resDir = base_path('nativephp/android/app/src/main/res/');
         $format = $this->androidImageFormat();
 
         $sizes = [
@@ -140,10 +172,13 @@ trait InstallsAppIcon
         ];
 
         $targets = [
-            'ic_launcher',
-            'ic_launcher_round',
-            'ic_launcher_foreground',
+            'ic_launcher' => $iconPath,
+            'ic_launcher_round' => $iconPath,
+            'ic_launcher_foreground' => $iconPath,
         ];
+        if ($installMask) {
+            $targets['nativephp_ic_launcher_monochrome'] = $monochrome;
+        }
 
         $this->logToFile('  Generating icon sizes: '.implode(', ', array_keys($sizes)));
 
@@ -151,7 +186,7 @@ trait InstallsAppIcon
             $dstDir = $resDir.$folder;
             File::ensureDirectoryExists($dstDir);
 
-            foreach ($targets as $basename) {
+            foreach ($targets as $basename => $source) {
                 $dstPath = $dstDir.'/'.$basename.'.'.$format;
 
                 // Drop any stale resource of the opposite extension so AAPT does
@@ -161,9 +196,10 @@ trait InstallsAppIcon
                     File::delete($stalePath);
                 }
 
-                $targetSize = ($basename === 'ic_launcher_foreground') ? $adaptiveSizes[$folder] : $size;
+                $adaptive = in_array($basename, ['ic_launcher_foreground', 'nativephp_ic_launcher_monochrome'], true);
+                $targetSize = $adaptive ? $adaptiveSizes[$folder] : $size;
 
-                $this->resizeImage($iconPath, $dstPath, $targetSize, $targetSize, $format);
+                $this->resizeImage($source, $dstPath, $targetSize, $targetSize, $format, $adaptive);
             }
         }
 
@@ -187,7 +223,7 @@ trait InstallsAppIcon
         return $format === 'webp' ? 'webp' : 'png';
     }
 
-    private function resizeImage(string $src, string $dst, int $width, int $height, string $format = 'png'): void
+    private function resizeImage(string $src, string $dst, int $width, int $height, string $format = 'png', bool $adaptive = false): void
     {
         // Accept either PNG or WebP source images so users can supply either.
         $srcImage = $this->readImage($src);
@@ -199,10 +235,8 @@ trait InstallsAppIcon
         $transparent = imagecolorallocatealpha($resized, 0, 0, 0, 127);
         imagefill($resized, 0, 0, $transparent);
 
-        $isAndroidForeground = str_contains($dst, 'ic_launcher_foreground');
-        // Android adaptive icons: 108dp canvas with 66dp safe zone (61%)
-        // Use 0.55 to ensure icon stays within safe zone with padding for all mask shapes
-        $scaleFactor = $isAndroidForeground ? 0.69 : 1.0;
+        // Align the foreground and monochrome artwork on the same 108dp canvas.
+        $scaleFactor = $adaptive ? 0.69 : 1.0;
 
         $srcRatio = $srcWidth / $srcHeight;
         $dstRatio = $width / $height;
