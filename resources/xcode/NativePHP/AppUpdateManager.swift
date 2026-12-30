@@ -294,7 +294,10 @@ class AppUpdateManager {
             let destinationURL = URL(fileURLWithPath: extractPath)
 
             do {
-                try FileManager.default.unzipItem(at: sourceURL, to: destinationURL)
+                // The bundle's parallel extractor rather than
+                // FileManager.unzipItem, which took ~9s for a 14k-file payload,
+                // now that an in-place restart has someone waiting on it.
+                try extractZipParallel(from: sourceURL, to: destinationURL)
             } catch {
                 NativeLog.error("❌ Failed to extract zip file: \(error)")
                 try? FileManager.default.removeItem(atPath: envStashPath)
@@ -538,6 +541,19 @@ class AppUpdateManager {
         return FileManager.default.fileExists(atPath: envFile) &&
                FileManager.default.fileExists(atPath: vendorDir) &&
                bootstraps.contains(where: { FileManager.default.fileExists(atPath: $0) })
+    }
+
+    /// Installs Documents/updates/pending.zip into the running app, for an
+    /// in-place restart rather than the next launch. Runs artisan through
+    /// php_embed, so the persistent runtime, queue worker and async slots must
+    /// already be shut down: HotReloadCoordinator.applyPendingUpdateAndReload()
+    /// calls this between its shutdown and boot. Unlike the launch path there
+    /// is no DEBUG-bundle skip: whoever calls this asked for the update.
+    @discardableResult
+    func applyPendingUpdateNow() -> Bool {
+        guard applyPendingUpdates() else { return false }
+        clearCompiledCaches()
+        return true
     }
 
     @discardableResult

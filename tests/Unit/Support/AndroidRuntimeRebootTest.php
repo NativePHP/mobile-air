@@ -61,7 +61,7 @@ it('does not start the deferred queue worker while a runtime reboot is in flight
 it('keeps the reboot flag up from before the old worker stops until the new one starts', function () {
     $reboot = runtimeRebootBody(
         runtimeRebootSource('java/com/nativephp/mobile/ui/MainActivity.kt'),
-        'private fun rebootPersistentRuntime() {',
+        'private fun rebootPersistentRuntime(',
     );
 
     $flagged = strpos($reboot, 'rebootingRuntime = true');
