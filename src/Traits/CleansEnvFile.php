@@ -7,11 +7,14 @@ use Dotenv\Parser\Lines;
 trait CleansEnvFile
 {
     /**
-     * Removed whatever the app's config says. This is what the app is signed
-     * and uploaded with. Only the build commands read it, in the developer's
-     * terminal, so it must never ship in the bundle.
+     * Removed whatever the app's config says. Each device generates its own
+     * encryption key, so the developer's must never ship in the bundle. The
+     * rest is what the app is signed and uploaded with. Only the build
+     * commands read it, in the developer's terminal.
      */
     protected array $alwaysCleanedEnvKeys = [
+        'APP_KEY',
+        'APP_PREVIOUS_KEYS',
         'ANDROID_KEYSTORE_*',
         'ANDROID_KEY_*',
         'APP_STORE_API_*',

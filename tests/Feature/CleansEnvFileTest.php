@@ -8,7 +8,8 @@ use Native\Mobile\Traits\CleansEnvFile;
 use Tests\TestCase;
 
 /**
- * The bundled .env must never carry what the app is signed and uploaded with.
+ * The bundled .env must never carry the developer's encryption keys, as each
+ * device generates its own, or what the app is signed and uploaded with.
  */
 class CleansEnvFileTest extends TestCase
 {
@@ -84,6 +85,21 @@ class CleansEnvFileTest extends TestCase
         })->run($this->path);
 
         return file_get_contents($this->path);
+    }
+
+    public function test_app_keys_are_stripped_even_when_the_config_does_not_list_them(): void
+    {
+        config(['nativephp.cleanup_env_keys' => []]);
+
+        $cleaned = $this->clean(implode("\n", [
+            'APP_NAME=Test',
+            'APP_KEY=base64:abc',
+            'export APP_KEY=base64:def',
+            ' APP_PREVIOUS_KEYS = base64:ghi',
+            'APP_KEYBOARD=qwerty',
+        ]));
+
+        $this->assertSame("APP_NAME=Test\nAPP_KEYBOARD=qwerty", $cleaned);
     }
 
     public function test_credentials_are_stripped_however_the_line_is_written(): void

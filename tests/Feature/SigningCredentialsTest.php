@@ -15,7 +15,8 @@ use Tests\TestCase;
 use ZipArchive;
 
 /**
- * What the app is signed and uploaded with must never be in the bundle.
+ * What the app is signed and uploaded with must never be in the bundle, nor
+ * the developer's APP_KEY.
  *
  * rsync and zip run for real, so the assertions reflect what a build would
  * ship. Only composer is faked.
@@ -75,7 +76,7 @@ class SigningCredentialsTest extends TestCase
 
     protected function makeLaravelApp(): void
     {
-        $env = "APP_NAME=Test\nANDROID_KEYSTORE_PASSWORD=leaked\nIOS_DISTRIBUTION_CERTIFICATE_PASSWORD=leaked\n";
+        $env = "APP_NAME=Test\nAPP_KEY=leaked\nANDROID_KEYSTORE_PASSWORD=leaked\nIOS_DISTRIBUTION_CERTIFICATE_PASSWORD=leaked\n";
 
         foreach ([
             '.env' => $env,

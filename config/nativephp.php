@@ -154,9 +154,9 @@ return [
     | bundling to prevent secrets or development credentials from being
     | leaked. Wildcards are supported (e.g. AWS_* or *_SECRET).
     |
-    | What the app is signed and uploaded with (ANDROID_KEYSTORE_*,
-    | IOS_*CERTIFICATE*, APP_STORE_API_* and so on) is always removed, so it
-    | doesn't have to be listed here.
+    | APP_KEY and what the app is signed and uploaded with (ANDROID_KEYSTORE_*,
+    | IOS_*CERTIFICATE*, APP_STORE_API_* and so on) are always removed, so
+    | they don't have to be listed here.
     |
     */
 
