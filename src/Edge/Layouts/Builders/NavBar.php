@@ -217,9 +217,8 @@ class NavBar
     /**
      * Render the bar's title/subtitle in a custom font — a resources/fonts/
      * file token (e.g. `Inter-Bold`). Overrides the layout's `$font` and the
-     * theme's app-wide `font-family` default. iOS note: system-drawn LARGE
-     * titles keep the app-default font (UIKit limitation); inline titles,
-     * subtitles, and Android honor this fully.
+     * theme's app-wide `font-family` default. iOS note: the system draws the
+     * subtitle of a large or automatic title, which keeps the system font.
      */
     public function font(string $name): self
     {

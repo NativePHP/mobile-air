@@ -99,9 +99,8 @@ struct NativeRootStackRenderer: View {
         let bgArgb = root.props.getColor("background_color", default: 0)
         let textArgb = root.props.getColor("text_color", default: 0)
         // Per-layout / per-bar chrome font (font_name prop), resolved through
-        // the plugin seam. Applies where WE draw the title (the principal-slot
-        // path); system-drawn `.navigationTitle` large titles keep the global
-        // appearance font (UIKit exposes no per-screen hook).
+        // the plugin seam. The principal-slot title takes it directly; titles
+        // the system draws get it from `NavigationBarTitleFontModifier`.
         let chromeFontName = NativeChromeFontResolver.postScriptName(
             for: root.props.getString("font_name", default: "")
         )
@@ -161,10 +160,9 @@ struct NativeRootStackRenderer: View {
 
         // Inline-mode bars render the string title via the `.principal`
         // toolbar slot (instead of the system `.navigationTitle`) when a
-        // subtitle needs stacking OR a custom chrome font is set — the
-        // system-drawn title exposes no per-screen font hook. Visually
+        // subtitle needs stacking OR a custom chrome font is set. Visually
         // identical to the system inline title. `large` / `automatic`
-        // modes keep the system title (and the app-default font).
+        // modes keep the system title, which takes the font from the bar.
         let usesPrincipalTitle = titleNode == nil && titleDisplayMode == .inline
             && (!subtitle.isEmpty || chromeFontName != nil)
 
@@ -177,6 +175,7 @@ struct NativeRootStackRenderer: View {
             // empty glass pills.
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(titleDisplayMode)
+            .modifier(NavigationBarTitleFontModifier(fontName: chromeFontName))
             // iOS 18+ has a first-class `.navigationSubtitle(...)` that sits
             // with the title (next to it for inline, under the large title
             // for large). Use it when the OS supports it AND we're not
