@@ -121,6 +121,24 @@ class BundleFileManager
     }
 
     /**
+     * Delete what the app is signed and uploaded with from a staged app.
+     */
+    public static function removeSigningFiles(string $appPath): void
+    {
+        $appPath = rtrim($appPath, '/\\').DIRECTORY_SEPARATOR;
+
+        foreach (BundleExclusions::SIGNING as $pattern) {
+            foreach (glob($appPath.$pattern) ?: [] as $path) {
+                if (is_dir($path)) {
+                    File::deleteDirectory($path);
+                } else {
+                    File::delete($path);
+                }
+            }
+        }
+    }
+
+    /**
      * Load export-ignore patterns from .gitattributes in vendor packages.
      *
      * @return array<string, string[]> Keyed by vendor prefix (e.g. 'vendor/acme/widget/')
