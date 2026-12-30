@@ -11,7 +11,6 @@ use Native\Mobile\Traits\InstallsAndroid;
 use Native\Mobile\Traits\InstallsIos;
 use Native\Mobile\Traits\PlatformFileOperations;
 
-use function Laravel\Prompts\confirm;
 use function Laravel\Prompts\error;
 use function Laravel\Prompts\intro;
 use function Laravel\Prompts\note;
@@ -171,21 +170,6 @@ class InstallCommand extends Command
         }
 
         outro('NativePHP for Mobile installed successfully!');
-
-        if (confirm(
-            label: 'Would you mind starring us on GitHub? It really helps!',
-            yes: 'Hell Yeah! 🔥',
-            no: 'Already Did',
-            default: true,
-        )) {
-            $url = 'https://github.com/NativePHP/mobile-air';
-
-            match (PHP_OS_FAMILY) {
-                'Darwin' => exec("open {$url}"),
-                'Windows' => exec("start {$url}"),
-                default => exec("xdg-open {$url}"),
-            };
-        }
 
         $this->showProBanner();
     }

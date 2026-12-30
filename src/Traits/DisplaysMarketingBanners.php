@@ -29,6 +29,10 @@ trait DisplaysMarketingBanners
         $this->line('  <fg=magenta;options=bold>🔌 Plugins</> <fg=gray>—</> <fg=white>Native features</> <fg=magenta>→</> <fg=magenta;options=underscore>nativephp.com/plugins</>');
         $this->line('  <fg=white;options=bold>📚 Docs</>    <fg=gray>—</> <fg=white>Get started</> <fg=gray>→</> <fg=gray;options=underscore>nativephp.com/docs/mobile</>');
         $this->newLine();
+
+        $this->line('  <fg=#FFD700;options=bold>★ Help keep NativePHP free: Star the project on GitHub</>');
+        $this->line('  <fg=#FFD700;options=underscore>https://github.com/NativePHP/mobile-air</>');
+        $this->newLine();
     }
 
     /**
