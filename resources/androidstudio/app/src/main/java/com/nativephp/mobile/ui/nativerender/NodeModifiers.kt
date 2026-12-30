@@ -1,5 +1,6 @@
 package com.nativephp.mobile.ui.nativerender
 
+import android.view.View
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -368,6 +369,18 @@ fun Modifier.nodeLayout(
 
 // MARK: - Gesture Modifier
 
+/** A plugin may install one player at startup. Never retain the host view. */
+object PressableHaptics {
+    @Volatile var player: ((View, String) -> Unit)? = null
+
+    internal fun play(view: View, node: NativeUINode) {
+        val play = player ?: return
+        if (!NodeAccessibility.isButton(node.type, node.onPress != 0, node.props.getBool("has_menu"))) return
+        val name = node.props.getString("haptic")
+        if (name.isNotEmpty() && name != "none") play(view, name)
+    }
+}
+
 /**
  * Wires onPress / onLongPress callbacks to Compose gestures.
  *
@@ -383,6 +396,7 @@ fun Modifier.nodeLayout(
 fun Modifier.nodeGestures(
     node: NativeUINode,
     interactionSource: androidx.compose.foundation.interaction.MutableInteractionSource? = null,
+    view: View? = null,
 ): Modifier {
     val callbackId = node.onPress
     val longPressId = node.onLongPress
@@ -435,6 +449,7 @@ fun Modifier.nodeGestures(
     val onClickAction: () -> Unit = {
         KeyboardFocusPolicy.dismissForInteractiveTap()
         if (callbackId != 0) {
+            if (view != null) PressableHaptics.play(view, node)
             NativeElementBridge.sendPressEvent(callbackId, nodeId)
         }
     }
