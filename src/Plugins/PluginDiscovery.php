@@ -7,8 +7,6 @@ use Illuminate\Support\Collection;
 
 class PluginDiscovery
 {
-    protected const PLUGIN_TYPES = ['nativephp-plugin', 'nativephp-ui-plugin'];
-
     protected ?Collection $cachedPlugins = null;
 
     protected ?array $allowedPlugins = null;
@@ -44,7 +42,7 @@ class PluginDiscovery
         $allowedPlugins = $this->getAllowedPlugins();
 
         return $this->cachedPlugins = collect($packages)
-            ->filter(fn ($package) => in_array($package['type'] ?? null, self::PLUGIN_TYPES, true))
+            ->filter(fn ($package) => in_array($package['type'] ?? null, Plugin::TYPES, true))
             ->filter(fn ($package) => $this->isPluginAllowed($package, $allowedPlugins))
             ->map(fn ($package) => $this->loadPlugin($package))
             ->filter()
@@ -69,7 +67,7 @@ class PluginDiscovery
         $packages = $installed['packages'] ?? $installed;
 
         return collect($packages)
-            ->filter(fn ($package) => in_array($package['type'] ?? null, self::PLUGIN_TYPES, true))
+            ->filter(fn ($package) => in_array($package['type'] ?? null, Plugin::TYPES, true))
             ->map(fn ($package) => $this->loadPlugin($package))
             ->filter()
             ->values();
@@ -145,11 +143,7 @@ class PluginDiscovery
     {
         $packagePath = $this->basePath.'/vendor/'.$package['name'];
 
-        // Check for custom manifest path in composer.json extra section
-        $manifestPath = $packagePath.'/nativephp.json';
-        if (isset($package['extra']['nativephp']['manifest'])) {
-            $manifestPath = $packagePath.'/'.$package['extra']['nativephp']['manifest'];
-        }
+        $manifestPath = PluginManifest::pathIn($packagePath, $package);
 
         if (! $this->files->exists($manifestPath)) {
             $this->warnPluginSkipped($package['name'] ?? '?', "manifest not found at {$manifestPath}");

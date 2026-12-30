@@ -4,6 +4,7 @@ namespace Native\Mobile\Commands;
 
 use Composer\InstalledVersions;
 use Illuminate\Console\Command;
+use Native\Mobile\Support\MobilePackage;
 
 class VersionCommand extends Command
 {
@@ -15,7 +16,7 @@ class VersionCommand extends Command
     {
         try {
             // Use getPrettyVersion for human-readable output (e.g., "dev-v3" instead of "3.9999999.9999999.9999999-dev")
-            $version = InstalledVersions::getPrettyVersion('nativephp/mobile');
+            $version = InstalledVersions::getPrettyVersion(MobilePackage::name());
             $this->info("📱 NativePHP Mobile: {$version}");
         } catch (\Exception $e) {
             // Fallback to reading composer.json if InstalledVersions fails

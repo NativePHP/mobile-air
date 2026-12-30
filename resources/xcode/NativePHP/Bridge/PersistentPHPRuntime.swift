@@ -92,7 +92,7 @@ final class PersistentPHPRuntime {
             setenv("APP_KEY", appKey, 1)
         }
 
-        let bootstrapPath = appPath + "/vendor/nativephp/mobile/bootstrap/ios/persistent.php"
+        let bootstrapPath = AppUpdateManager.bootstrapPath(in: appPath, script: "persistent.php")
 
         NativeLog.debug("PersistentPHPRuntime: booting with \(bootstrapPath)")
 
@@ -154,7 +154,7 @@ final class PersistentPHPRuntime {
         }
 
         let appPath = AppUpdateManager.shared.getAppPath()
-        let scriptPath = appPath + "/vendor/nativephp/mobile/bootstrap/ios/native.php"
+        let scriptPath = AppUpdateManager.bootstrapPath(in: appPath, script: "native.php")
 
         // Every request header reaches PHP through the header block.
         // BridgeDispatcher::handle() no longer reads HTTP_* from the

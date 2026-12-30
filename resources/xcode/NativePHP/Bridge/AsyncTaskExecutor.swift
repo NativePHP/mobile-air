@@ -166,7 +166,7 @@ final class AsyncTaskExecutor {
             NativeLog.debug("AsyncTaskExecutor: already running")
             return
         }
-        bootstrapPath = AppUpdateManager.shared.getAppPath() + "/vendor/nativephp/mobile/bootstrap/ios/persistent.php"
+        bootstrapPath = AppUpdateManager.bootstrapPath(in: AppUpdateManager.shared.getAppPath(), script: "persistent.php")
         generation &+= 1
         running = true
         lock.unlock()

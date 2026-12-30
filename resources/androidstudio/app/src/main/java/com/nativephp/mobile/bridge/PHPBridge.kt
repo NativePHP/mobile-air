@@ -24,8 +24,20 @@ class PHPBridge(private val context: Context) {
     private class StoredBody(val body: CapturedBody, val storedAt: Long)
     private val postDataByKey = ConcurrentHashMap<String, StoredBody>()
 
+    /**
+     * Where the app keeps one of the package's bootstrap scripts. The package
+     * is published as nativephp/mobile and, since the rename, as
+     * supernative/mobile, and its vendor folder follows the name.
+     */
+    private fun bootstrapPath(script: String): String {
+        val vendor = "${getLaravelPath()}/vendor"
+        val renamed = "$vendor/supernative/mobile/bootstrap/android/$script"
+
+        return if (java.io.File(renamed).exists()) renamed else "$vendor/nativephp/mobile/bootstrap/android/$script"
+    }
+
     private val nativePhpScript: String
-        get() = "${getLaravelPath()}/vendor/nativephp/mobile/bootstrap/android/native.php"
+        get() = bootstrapPath("native.php")
 
     /**
      * Serves this bridge's requests on a dedicated per-webview PHP context
@@ -36,16 +48,16 @@ class PHPBridge(private val context: Context) {
     var dedicatedWebviewRuntime: WebviewPHPRuntime? = null
 
     internal val webviewBootstrapScript: String
-        get() = "${getLaravelPath()}/vendor/nativephp/mobile/bootstrap/android/persistent.php"
+        get() = bootstrapPath("persistent.php")
 
     internal val webviewNativeScript: String
         get() = nativePhpScript
 
     private val persistentBootstrapScript: String
-        get() = "${getLaravelPath()}/vendor/nativephp/mobile/bootstrap/android/persistent.php"
+        get() = bootstrapPath("persistent.php")
 
     private val workerBootstrapScript: String
-        get() = "${getLaravelPath()}/vendor/nativephp/mobile/bootstrap/android/persistent.php"
+        get() = bootstrapPath("persistent.php")
 
     external fun nativeExecuteScript(filename: String): String
     external fun nativeSetEnv(name: String, value: String, overwrite: Int): Int

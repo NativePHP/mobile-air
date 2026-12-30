@@ -6,6 +6,7 @@ use GuzzleHttp\Exception\TransferException;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Process;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\MobilePackage;
 use Native\Mobile\Support\PhpBinaries;
 use Native\Mobile\Support\TransferFailure;
 use ZipArchive;
@@ -51,7 +52,7 @@ trait InstallsIos
         }
 
         $this->components->task('Creating Xcode project', fn () => File::copyDirectory(
-            base_path('vendor/nativephp/mobile/resources/xcode'),
+            base_path(MobilePackage::vendorPath('resources/xcode')),
             $this->iosPath
         ));
     }

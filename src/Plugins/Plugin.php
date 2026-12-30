@@ -4,6 +4,15 @@ namespace Native\Mobile\Plugins;
 
 class Plugin
 {
+    /** @var list<string> Composer types of plugins that add native functions */
+    public const SYSTEM_TYPES = ['nativephp-plugin', 'supernative-plugin'];
+
+    /** @var list<string> Composer types of plugins that add UI components */
+    public const UI_TYPES = ['nativephp-ui-plugin', 'supernative-ui-plugin'];
+
+    /** @var list<string> */
+    public const TYPES = [...self::SYSTEM_TYPES, ...self::UI_TYPES];
+
     public function __construct(
         public readonly string $name,
         public readonly string $version,
@@ -51,12 +60,12 @@ class Plugin
 
     public function isUiPlugin(): bool
     {
-        return $this->composerType === 'nativephp-ui-plugin';
+        return in_array($this->composerType, self::UI_TYPES, true);
     }
 
     public function isSystemPlugin(): bool
     {
-        return $this->composerType === 'nativephp-plugin';
+        return in_array($this->composerType, self::SYSTEM_TYPES, true);
     }
 
     public function getAndroidPermissions(): array

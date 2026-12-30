@@ -6,6 +6,7 @@ use Illuminate\Console\Command;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
 use Native\Mobile\Plugins\PluginDiscovery;
+use Native\Mobile\Plugins\PluginManifest;
 
 use function Laravel\Prompts\intro;
 use function Laravel\Prompts\outro;
@@ -75,7 +76,7 @@ class PluginBoostCommand extends Command
 
         // If path provided directly
         if ($plugin && $this->files->isDirectory($plugin)) {
-            if ($this->files->exists($plugin.'/nativephp.json')) {
+            if ($this->files->exists(PluginManifest::pathIn($plugin))) {
                 return realpath($plugin);
             }
             $this->error("Directory exists but no nativephp.json found: {$plugin}");
@@ -86,7 +87,7 @@ class PluginBoostCommand extends Command
         // Check packages directory
         if ($plugin) {
             $packagesPath = base_path("packages/{$plugin}");
-            if ($this->files->isDirectory($packagesPath) && $this->files->exists($packagesPath.'/nativephp.json')) {
+            if ($this->files->isDirectory($packagesPath) && $this->files->exists(PluginManifest::pathIn($packagesPath))) {
                 return $packagesPath;
             }
         }
@@ -101,8 +102,8 @@ class PluginBoostCommand extends Command
                 $packages = [];
                 foreach ($this->files->directories($packagesDir) as $vendorDir) {
                     foreach ($this->files->directories($vendorDir) as $packageDir) {
-                        if ($this->files->exists($packageDir.'/nativephp.json')) {
-                            $manifest = json_decode($this->files->get($packageDir.'/nativephp.json'), true);
+                        if ($this->files->exists(PluginManifest::pathIn($packageDir))) {
+                            $manifest = json_decode($this->files->get(PluginManifest::pathIn($packageDir)), true);
                             $packages[$packageDir] = $manifest['name'] ?? basename($packageDir);
                         }
                     }
@@ -139,7 +140,7 @@ class PluginBoostCommand extends Command
 
     protected function loadManifest(string $pluginPath): ?array
     {
-        $manifestPath = $pluginPath.'/nativephp.json';
+        $manifestPath = PluginManifest::pathIn($pluginPath);
 
         if (! $this->files->exists($manifestPath)) {
             return null;

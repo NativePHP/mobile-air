@@ -5,6 +5,7 @@ namespace Native\Mobile\Commands;
 use Illuminate\Console\Command;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Support\Str;
+use Native\Mobile\Plugins\PluginManifest;
 use Native\Mobile\Plugins\PluginRegistry;
 use Native\Mobile\Support\PathHelper;
 
@@ -74,7 +75,7 @@ class PluginMakeHookCommand extends Command
         }
 
         // Read plugin manifest
-        $manifestPath = $pluginPath.'/nativephp.json';
+        $manifestPath = PluginManifest::pathIn($pluginPath);
         if (! $this->files->exists($manifestPath)) {
             $this->error("Plugin manifest not found: {$manifestPath}");
 
@@ -83,7 +84,7 @@ class PluginMakeHookCommand extends Command
 
         $manifest = json_decode($this->files->get($manifestPath), true);
         if (json_last_error() !== JSON_ERROR_NONE) {
-            $this->error('Invalid JSON in nativephp.json');
+            $this->error('Invalid JSON in '.basename($manifestPath));
 
             return self::FAILURE;
         }

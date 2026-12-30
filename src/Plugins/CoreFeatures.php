@@ -24,10 +24,12 @@ use Illuminate\Support\Collection;
 class CoreFeatures
 {
     /**
-     * Plugin package => feature name.
+     * Plugin package => feature name. A plugin has one entry per name it is
+     * published under.
      */
     public const PLUGINS = [
         'nativephp/mobile-ota' => 'OTA',
+        'supernative/mobile-ota' => 'OTA',
     ];
 
     /**
@@ -43,7 +45,7 @@ class CoreFeatures
         $features = [];
 
         foreach (self::PLUGINS as $package => $feature) {
-            $features[$feature] = in_array($package, $installed, true);
+            $features[$feature] = ($features[$feature] ?? false) || in_array($package, $installed, true);
         }
 
         return $features;

@@ -145,6 +145,7 @@ class BundleExclusions
     /** Specific vendor paths to exclude. */
     public const VENDOR_PATHS = [
         'vendor/nativephp/mobile/resources',
+        'vendor/supernative/mobile/resources',
         'vendor/*/*/vendor',
         'vendor/endroid',
         'vendor/laravel/pint/builds',

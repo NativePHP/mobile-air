@@ -87,7 +87,7 @@ class PluginRegistry implements IteratorAggregate
     }
 
     /**
-     * Get only system plugins (nativephp-plugin type).
+     * Get only system plugins (see Plugin::SYSTEM_TYPES).
      */
     public function systemPlugins(): Collection
     {
@@ -95,7 +95,7 @@ class PluginRegistry implements IteratorAggregate
     }
 
     /**
-     * Get only UI plugins (nativephp-ui-plugin type).
+     * Get only UI plugins (see Plugin::UI_TYPES).
      */
     public function uiPlugins(): Collection
     {
