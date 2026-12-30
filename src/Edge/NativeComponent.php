@@ -1649,6 +1649,11 @@ abstract class NativeComponent
         $wasActive = NativeTagPrecompiler::setActive(true);
         NativeTagPrecompiler::beginRender();
 
+        // Partials and Blade components run through Laravel's engine and
+        // not through this method, so they get `$this` from an engine
+        // of ours. The outermost render swaps it in and out again.
+        $viewEngine = $wasActive ? null : NativeViewEngine::takeOver();
+
         try {
             $compiledPath = $compiler->getCompiledPath($bladePath);
 
@@ -1711,6 +1716,7 @@ abstract class NativeComponent
             $factory->decrementRender();
             $factory->flushStateIfDoneRendering();
         } finally {
+            $viewEngine?->giveBack();
             NativeTagPrecompiler::endRender();
             NativeTagPrecompiler::setActive($wasActive);
             TailwindParser::endViewDiagnostics();
