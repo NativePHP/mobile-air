@@ -3,6 +3,7 @@
 namespace Native\Mobile\Concerns;
 
 use Illuminate\Support\Facades\Process;
+use Native\Mobile\Support\Ios\ExtensionProvisioningProfiles;
 
 trait ManagesIosSigning
 {
@@ -94,6 +95,12 @@ trait ManagesIosSigning
             }
         } else {
             $this->components->twoColumnDetail('Provisioning', 'Automatic (no profile provided)');
+        }
+
+        if (! $this->installExtensionProvisioningProfiles($iosSigningConfig['extensionProvisioningProfilesPath'] ?? env(ExtensionProvisioningProfiles::PATH_ENV))) {
+            $this->cleanupCertificates();
+
+            return false;
         }
 
         // Register cleanup
@@ -494,6 +501,80 @@ trait ManagesIosSigning
         putenv("EXTRACTED_PROVISIONING_PROFILE_UUID={$uuid}");
 
         $this->components->twoColumnDetail('Profile UUID', $uuid);
+
+        return true;
+    }
+
+    /**
+     * Install the profiles for app extension targets, such as a Live Activities
+     * widget a plugin adds to the Xcode project.
+     *
+     * Every .mobileprovision file in the directory is installed and recorded
+     * against the bundle ID it was issued for; `native:build` later gives each
+     * one to the target with that bundle ID. A profile for the app itself is
+     * skipped, so the directory may hold every profile for the app.
+     */
+    protected function installExtensionProvisioningProfiles(?string $directory): bool
+    {
+        ExtensionProvisioningProfiles::forget();
+
+        if (empty($directory)) {
+            return true;
+        }
+
+        if (! $this->isAbsolutePath($directory)) {
+            $directory = base_path($directory);
+        }
+
+        if (! is_dir($directory)) {
+            \Laravel\Prompts\error("Extension provisioning profile directory not found: {$directory}");
+
+            return false;
+        }
+
+        $appBundleId = config('nativephp.app_id');
+        $profilesDir = $_SERVER['HOME'].'/Library/MobileDevice/Provisioning Profiles';
+        $profiles = [];
+
+        foreach (glob(rtrim($directory, '/').'/*.mobileprovision') ?: [] as $path) {
+            $data = (string) file_get_contents($path);
+            $bundleId = $this->extractProvisioningProfileBundleId($data);
+            $file = basename($path);
+
+            if (! $bundleId || ! preg_match('/<key>UUID<\/key>\s*<string>([^<]+)<\/string>/', $data, $uuid)) {
+                \Laravel\Prompts\error("{$file} does not look like a provisioning profile");
+
+                return false;
+            }
+
+            if ($bundleId === $appBundleId) {
+                continue;
+            }
+
+            if ($appBundleId && ! str_starts_with($bundleId, $appBundleId.'.')) {
+                \Laravel\Prompts\error("{$file} is for {$bundleId}, which is not an extension of {$appBundleId}");
+                $this->line("   An extension's bundle ID must start with the app's: {$appBundleId}.<name>");
+
+                return false;
+            }
+
+            if (isset($profiles[$bundleId])) {
+                \Laravel\Prompts\error("More than one extension provisioning profile is for {$bundleId}");
+
+                return false;
+            }
+
+            if (! is_dir($profilesDir)) {
+                mkdir($profilesDir, 0755, true);
+            }
+
+            file_put_contents($profilesDir.'/'.$uuid[1].'.mobileprovision', $data);
+            $profiles[$bundleId] = $uuid[1];
+
+            $this->components->twoColumnDetail('Extension profile', "{$bundleId} ({$uuid[1]})");
+        }
+
+        ExtensionProvisioningProfiles::record($profiles);
 
         return true;
     }

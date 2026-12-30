@@ -140,6 +140,7 @@ class PluginListCommand extends Command
                     'has_ios' => $plugin->hasIosCode(),
                     'android_permissions' => $plugin->getAndroidPermissions(),
                     'ios_info_plist' => $plugin->getIosInfoPlist(),
+                    'ios_extensions' => $plugin->getIosExtensions(),
                 ];
             })->values()->all(),
             'unregistered' => $unregistered->map(function (Plugin $plugin) {
