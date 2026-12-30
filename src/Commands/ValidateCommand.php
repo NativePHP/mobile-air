@@ -37,49 +37,14 @@ class ValidateCommand extends Command
         // 1. Validate NativeComponent classes + their Blade views
         $bladeAnalyzer = new BladeTemplateAnalyzer;
         $componentAnalyzer = new NativeComponentAnalyzer($this->files, $bladeAnalyzer);
-        $componentAnalyzer->analyze($result, $componentFilter);
+        $components = $componentAnalyzer->analyze($result, $componentFilter);
 
         // 2. Check Route::native() registrations
         $routeAnalyzer = new RouteAnalyzer($this->files);
-        $this->checkRouteRegistrations($routeAnalyzer, $result, $componentFilter);
+        $routeAnalyzer->analyzeUnregistered($components, $result);
 
         // Output results
         return $this->renderResults($result);
-    }
-
-    protected function checkRouteRegistrations(RouteAnalyzer $routeAnalyzer, ValidationResult $result, ?string $componentFilter): void
-    {
-        $componentPath = app_path('NativeComponents');
-
-        if (! is_dir($componentPath)) {
-            return;
-        }
-
-        $componentMap = [];
-        $files = $this->files->allFiles($componentPath);
-
-        foreach ($files as $file) {
-            if ($file->getExtension() !== 'php') {
-                continue;
-            }
-
-            // Use the Finder-relative path so the mapping works regardless of
-            // platform directory separators (Windows returns backslashes).
-            $relative = substr($file->getRelativePathname(), 0, -4);
-            $relative = str_replace(['/', DIRECTORY_SEPARATOR], '\\', $relative);
-            $className = 'App\\NativeComponents\\'.$relative;
-
-            if ($componentFilter !== null) {
-                $shortName = class_basename($className);
-                if (strcasecmp($shortName, $componentFilter) !== 0) {
-                    continue;
-                }
-            }
-
-            $componentMap[$file->getPathname()] = $className;
-        }
-
-        $routeAnalyzer->analyzeUnregistered($componentMap, $result);
     }
 
     protected function renderResults(ValidationResult $result): int

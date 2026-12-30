@@ -21,13 +21,15 @@ class NativeComponentAnalyzer
     /**
      * Analyze all NativeComponent classes in app/NativeComponents/.
      * Optionally filter to a specific component name.
+     * Returns the components it found, class names keyed by file path.
      */
-    public function analyze(ValidationResult $result, ?string $componentFilter = null): void
+    public function analyze(ValidationResult $result, ?string $componentFilter = null): array
     {
         $componentPath = app_path('NativeComponents');
+        $components = [];
 
         if (! is_dir($componentPath)) {
-            return;
+            return $components;
         }
 
         $files = $this->files->allFiles($componentPath);
@@ -51,38 +53,64 @@ class NativeComponentAnalyzer
                 }
             }
 
+            if (! $this->loadComponent($className, $file->getPathname(), $result)) {
+                continue;
+            }
+
+            $components[$file->getPathname()] = $className;
             $this->analyzeComponent($className, $file->getPathname(), $result);
         }
+
+        return $components;
     }
 
-    protected function analyzeComponent(string $className, string $filePath, ValidationResult $result): void
+    protected function loadComponent(string $className, string $filePath, ValidationResult $result): bool
     {
         $relPath = $this->relativePath($filePath);
 
         // Check class can be loaded
-        if (! class_exists($className)) {
+        if (! $this->isDeclared($className)) {
             // Try to autoload by requiring the file
             try {
                 require_once $filePath;
             } catch (\Throwable $e) {
                 $result->error($relPath, "Could not load class: {$e->getMessage()}");
 
-                return;
+                return false;
             }
 
-            if (! class_exists($className)) {
+            if (! $this->isDeclared($className)) {
                 $result->error($relPath, "Class '{$className}' not found after loading file");
 
-                return;
+                return false;
             }
+        }
+
+        $reflection = new \ReflectionClass($className);
+
+        // None of these can be a screen, so a missing `extends` can't be the mistake.
+        if ($reflection->isTrait() || $reflection->isInterface() || $reflection->isEnum() || $reflection->isAbstract()) {
+            return false;
         }
 
         // Check extends NativeComponent
-        if (! is_subclass_of($className, NativeComponent::class)) {
+        if (! $reflection->isSubclassOf(NativeComponent::class)) {
             $result->error($relPath, 'Class does not extend NativeComponent');
 
-            return;
+            return false;
         }
+
+        return true;
+    }
+
+    protected function isDeclared(string $name): bool
+    {
+        return class_exists($name) || interface_exists($name) || trait_exists($name);
+    }
+
+    protected function analyzeComponent(string $className, string $filePath, ValidationResult $result): void
+    {
+        $relPath = $this->relativePath($filePath);
 
         // Check no property shadows NativeComponent's internal state
         $this->validateReservedProperties($className, $relPath, $result);

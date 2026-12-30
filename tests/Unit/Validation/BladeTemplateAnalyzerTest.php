@@ -70,7 +70,7 @@ it('extracts the precompiled underscored form', function () {
 
 it('skips dynamic callback values', function () {
     $callbacks = $this->analyzer->extractCallbacks(
-        '<native:button @tap="{{ $method }}" /><native:button @tap="do($id)" /><native:button @tap="live" />'
+        '<native:button @tap="{{ $method }}" /><native:button @tap="$open = !$open" /><native:button @tap="live" />'
     );
 
     expect(callbackMap($callbacks))->toBe(['live' => 'tap']);
@@ -178,4 +178,23 @@ it('strips literal arguments from callback names', function () {
     $callbacks = $this->analyzer->extractCallbacks('<native:button @press="delete(1)" /><native:button @press="move(2, 3)" />');
 
     expect(callbackMap($callbacks))->toBe(['delete' => 'press', 'move' => 'press']);
+});
+
+it('reads a quoted argument inside the other kind of quote', function () {
+    $callbacks = $this->analyzer->extractCallbacks(<<<'BLADE'
+        <native:button @tap="navigate('/vehicles')" />
+        <native:button @tap='say("hi")' />
+        BLADE);
+
+    expect(callbackMap($callbacks))->toBe(['navigate' => 'tap', 'say' => 'tap']);
+});
+
+it('checks the method of a call whose arguments are dynamic', function () {
+    $callbacks = $this->analyzer->extractCallbacks(<<<'BLADE'
+        <native:text-input @change="__syncProperty('{{ $field }}')" />
+        <native:button @tap="copyNote('{{ $note['id'] }}')" />
+        <native:button @tap="remove($id)" />
+        BLADE);
+
+    expect(callbackMap($callbacks))->toBe(['__syncProperty' => 'change', 'copyNote' => 'tap', 'remove' => 'tap']);
 });
