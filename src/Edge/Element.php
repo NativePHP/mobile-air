@@ -743,6 +743,19 @@ abstract class Element
     }
 
     /**
+     * The props lifted from attributes a render target registered with
+     * {@see NativeElementCollector::captureAttribute()}. Empty on device,
+     * where nothing is captured.
+     */
+    public function capturedProps(): array
+    {
+        return array_intersect_key(
+            $this->extraProps,
+            array_flip(NativeElementCollector::capturedAttributes()),
+        );
+    }
+
+    /**
      * Opt this node's subtree into native text selection (long-press → Copy
      * menu). Programmatic mirror of the `select-text` / `select-none` Tailwind
      * classes; container-scoped and inherited on both platforms. Pass `false`

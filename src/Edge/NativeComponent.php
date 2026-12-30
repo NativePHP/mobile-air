@@ -753,6 +753,7 @@ abstract class NativeComponent
                 // and use NavigationStack / TabView / NavHost / Scaffold to
                 // render chrome system-natively.
                 $root = $this->wrapWithNativeChrome($content, $navBar, $tabBar, $layout, $tabOptions);
+                $navBar?->applyCapturedProps($root);
             } else {
                 $root = $this->buildChromeColumn($content, $navBar, $tabBar);
             }

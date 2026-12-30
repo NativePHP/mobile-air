@@ -8,6 +8,7 @@ use Native\Mobile\Edge\Elements\TopBarAction;
 use Native\Mobile\Edge\Layouts\Builders\NavBar;
 use Native\Mobile\Edge\Layouts\Builders\Tab;
 use Native\Mobile\Edge\Layouts\Builders\TabBar;
+use Native\Mobile\Edge\NativeElementCollector;
 use Native\Mobile\Testing\Native;
 use Tests\Fixtures\Edge\ChromeTabsLayout;
 use Tests\Fixtures\Edge\CustomTopBarScreen;
@@ -188,6 +189,19 @@ it('hoists an inline top-bar into a NativeRootStack with no layout at all', func
         // The bar was hoisted — it must not also render as a drawn element.
         ->assertMissingElement('top_bar')
         ->assertSee('Top bar body');
+});
+
+it('keeps what a render target captured on a hoisted top-bar', function () {
+    expect(Native::test(InlineTopBarScreen::class)->tree()['props'])->not->toHaveKey('nav_web_only_class');
+
+    NativeElementCollector::captureAttribute('web-class', 'web_only_class');
+
+    try {
+        Native::test(InlineTopBarScreen::class)
+            ->assertElement('native_root_stack', fn (array $n) => ($n['props']['nav_web_only_class'] ?? null) === 'px-5');
+    } finally {
+        NativeElementCollector::stopCapturingAttributes();
+    }
 });
 
 it('hoists an inline top-bar-title into the chrome root as the principal slot content', function () {
