@@ -681,7 +681,8 @@ struct NodeDecorations: OptionSet {
         if props.getInt("glass", default: 0) & 1 != 0, !NodeStyleModifier.glassHandledByRenderer.contains(node.type) {
             insert(.glass)
         }
-        if (style?.borderWidth ?? 0) > 0 || props.has("border-width_sv") {
+        if (style?.borderWidth ?? 0) > 0 || props.has("border-width_sv"),
+           !NodeStyleModifier.borderHandledByRenderer.contains(node.type) {
             insert(.border)
         }
         if (style?.elevation ?? 0) > 0 || props.has("elevation_sv") {
