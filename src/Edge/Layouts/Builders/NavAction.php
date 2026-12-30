@@ -44,6 +44,8 @@ class NavAction
 
     private bool $checked = false;
 
+    private ?string $badge = null;
+
     /**
      * Marks this action as a visual divider rather than a tappable row.
      * Use [divider] to construct one — when set, the renderer emits a
@@ -218,6 +220,23 @@ class NavAction
     }
 
     /**
+     * A count or short text, such as 3 or 'New', on the action's icon:
+     * a system badge on the toolbar item (iOS 27+, a drawn one before) and a Material 3
+     * `BadgedBox` (Android). Null, 0 and '' show no badge; counts above
+     * 999 show 999+. VoiceOver and TalkBack read it after the action's
+     * label, so a label that names the exact count still helps past 999.
+     *
+     *   NavAction::make('messages')->icon('message')
+     *       ->badge($unread)->a11yLabel("Messages, {$unread} unread");
+     */
+    public function badge(int|string|null $value): self
+    {
+        $this->badge = TopBarAction::badgeText($value);
+
+        return $this;
+    }
+
+    /**
      * Attach sub-items so this action renders as a pull-down menu instead
      * of a plain button. Tapping the bar's icon reveals a SwiftUI `Menu`
      * (iOS) / Compose `DropdownMenu` (Android) of these items. Each
@@ -290,6 +309,9 @@ class NavAction
         }
         if ($this->checked) {
             $attrs['checked'] = true;
+        }
+        if ($this->badge !== null) {
+            $attrs['badge'] = $this->badge;
         }
 
         $action->applyAttributes($attrs);

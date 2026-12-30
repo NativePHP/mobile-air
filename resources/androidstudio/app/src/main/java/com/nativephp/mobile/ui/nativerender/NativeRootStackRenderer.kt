@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,8 +64,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -674,13 +678,35 @@ internal fun Modifier.screenBackground(screen: NativeUINode?): Modifier {
 }
 
 /**
+ * The action's glyph with its `badge` (`NavAction::badge()`) in a Material 3
+ * `BadgedBox` when one is set. TalkBack reads the badge after the label, as
+ * the button's state, the way VoiceOver reads iOS's toolbar badge as its value.
+ */
+@Composable
+internal fun TopBarActionGlyph(action: NativeUINode, icon: String, label: String) {
+    val badge = action.props.getString("badge", "")
+
+    if (badge.isEmpty()) {
+        TopBarActionImage(action, icon, label)
+        return
+    }
+
+    BadgedBox(
+        badge = { Badge(modifier = Modifier.clearAndSetSemantics { }) { Text(badge) } },
+        modifier = Modifier.semantics { stateDescription = badge },
+    ) {
+        TopBarActionImage(action, icon, label)
+    }
+}
+
+/**
  * The action's icon, or its `image` (e.g. the signed-in user's avatar) as a
  * small circle when one is set. The icon is drawn first and the image laid
  * over it, so the icon stays visible while the image loads and if it fails.
  * Disabled actions fade the image like M3 fades the icon.
  */
 @Composable
-internal fun TopBarActionGlyph(action: NativeUINode, icon: String, label: String) {
+private fun TopBarActionImage(action: NativeUINode, icon: String, label: String) {
     val image = action.props.getString("image", "")
 
     if (image.isEmpty()) {
