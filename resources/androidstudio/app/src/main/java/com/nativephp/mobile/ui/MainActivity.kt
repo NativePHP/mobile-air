@@ -26,7 +26,9 @@ import com.nativephp.mobile.ui.nativerender.registerNativeChromeRenderers
 import com.nativephp.mobile.network.WebViewManager
 import android.view.ViewGroup
 import android.webkit.WebView
+import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
+import androidx.activity.enableEdgeToEdge
 import com.nativephp.mobile.ui.nativerender.FrameTracker
 import com.nativephp.mobile.ui.nativerender.NativeElementBridge
 import com.nativephp.mobile.ui.nativerender.NativeUIBridge
@@ -58,8 +60,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.graphics.Insets
@@ -182,10 +182,7 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
         // Tell PHP when the app goes to the background and comes back.
         AppLifecycleMonitor.start(application)
 
-        // Android 15 edge-to-edge compatibility fix
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-
-        // Configure status bar icon colors
+        // Draw edge-to-edge behind transparent system bars
         configureStatusBar()
 
         // Apply window insets - inject as CSS variables for web content
@@ -630,44 +627,30 @@ class MainActivity : FragmentActivity(), WebViewProvider, NativeElementBridge.We
         )
     }
 
-    @Suppress("DEPRECATION")
     private fun configureStatusBar() {
-        val windowInsetsController = WindowInsetsControllerCompat(window, window.decorView)
+        val isSystemDarkMode = (resources.configuration.uiMode and
+            Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
 
-        // Make status bar and navigation bar transparent for edge-to-edge
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
-
-        when (statusBarStyle) {
-            "auto" -> {
-                val isSystemDarkMode = (resources.configuration.uiMode and
-                    Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                windowInsetsController.isAppearanceLightStatusBars = !isSystemDarkMode
-                windowInsetsController.isAppearanceLightNavigationBars = !isSystemDarkMode
-
-                NativeLog.d("StatusBar") { "🎨 System bars style: auto (system ${if (isSystemDarkMode) "dark" else "light"} mode)" }
-                NativeLog.d("StatusBar") { "🎨 Using ${if (!isSystemDarkMode) "dark" else "light"} icons with transparent background" }
-            }
-            "light" -> {
-                windowInsetsController.isAppearanceLightStatusBars = false
-                windowInsetsController.isAppearanceLightNavigationBars = false
-
-                NativeLog.d("StatusBar") { "🎨 System bars style: light (white icons with transparent background)" }
-            }
-            "dark" -> {
-                windowInsetsController.isAppearanceLightStatusBars = true
-                windowInsetsController.isAppearanceLightNavigationBars = true
-
-                NativeLog.d("StatusBar") { "🎨 System bars style: dark (dark icons with transparent background)" }
-            }
+        val darkIcons = when (statusBarStyle) {
+            "auto" -> !isSystemDarkMode
+            "light" -> false
+            "dark" -> true
             else -> {
                 Log.w("StatusBar", "⚠️ Unknown status bar style: $statusBarStyle, defaulting to auto")
-                val isSystemDarkMode = (resources.configuration.uiMode and
-                    Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-                windowInsetsController.isAppearanceLightStatusBars = !isSystemDarkMode
-                windowInsetsController.isAppearanceLightNavigationBars = !isSystemDarkMode
+                !isSystemDarkMode
             }
         }
+
+        // light()/dark() rather than auto(): auto() lets the system draw a scrim behind three-button navigation
+        val barStyle = if (darkIcons) {
+            SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        } else {
+            SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        }
+
+        enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+
+        NativeLog.d("StatusBar") { "🎨 System bars style: $statusBarStyle (${if (darkIcons) "dark" else "light"} icons with transparent background)" }
     }
 
     private fun initializeEnvironmentAsync(onReady: () -> Unit) {
