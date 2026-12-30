@@ -403,10 +403,10 @@ trait PreparesBuild
 
             if (file_exists($source.DIRECTORY_SEPARATOR.'.env')) {
                 $this->logToFile('  Copying and cleaning .env file...');
-                $envPath = $tempDir.DIRECTORY_SEPARATOR.'.env';
-                copy($source.DIRECTORY_SEPARATOR.'.env', $envPath);
-                $this->cleanEnvFile($envPath);
+                copy($source.DIRECTORY_SEPARATOR.'.env', $tempDir.DIRECTORY_SEPARATOR.'.env');
             }
+
+            $this->cleanEnvFiles($tempDir);
 
             $artisanPhp = "{$srcDir}/artisan.php";
             if (file_exists($artisanPhp)) {

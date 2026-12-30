@@ -216,7 +216,7 @@ class BuildIosAppCommand extends Command
             $this->appPath,
             $configExcludes
         ));
-        $this->cleanEnvFile($this->appPath.'.env');
+        $this->cleanEnvFiles($this->appPath);
         $this->createAppZip();
     }
 

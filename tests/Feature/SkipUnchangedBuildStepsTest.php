@@ -315,7 +315,72 @@ class SkipUnchangedBuildStepsTest extends TestCase
         $this->assertSame(['xcodebuild -resolvePackageDependencies -project NativePHP.xcodeproj'], $this->runIosSteps()['ran']);
     }
 
+    // What the app is signed with, on both
+
+    public function test_android_signing_credentials_never_ship(): void
+    {
+        $this->addSigningCredentials();
+
+        // The second build brings the staged app up to date in place.
+        foreach (['first', 'second'] as $build) {
+            $this->buildAndroid();
+            $this->assertNoSigningCredentials($this->androidZip(), $build);
+        }
+    }
+
+    public function test_ios_signing_credentials_never_ship(): void
+    {
+        $this->addSigningCredentials();
+
+        foreach (['first', 'second'] as $build) {
+            $this->buildIos();
+            $this->assertNoSigningCredentials($this->iosZip(), $build);
+        }
+    }
+
     // Helpers
+
+    protected function addSigningCredentials(): void
+    {
+        $env = "APP_NAME=Test\nAPP_KEY=leaked\nANDROID_KEYSTORE_PASSWORD=leaked\nIOS_DISTRIBUTION_CERTIFICATE_PASSWORD=leaked\n";
+
+        File::put($this->root.'/.env', $env);
+        File::put($this->root.'/.env.production', $env);
+
+        File::ensureDirectoryExists($this->root.'/credentials');
+        File::ensureDirectoryExists($this->root.'/app/credentials');
+        File::put($this->root.'/app/credentials/Login.php', '<?php');
+
+        foreach ([
+            'credentials/app-release-key.jks',
+            'credentials/dist.p12',
+            'credentials/ios-private-key.key',
+            'credentials/play-service-account.json',
+            'app.mobileprovision',
+            'AuthKey_ABC.p8',
+            'dist.p12',
+            'upload.jks',
+            'upload.keystore',
+        ] as $file) {
+            File::put($this->root.'/'.$file, 'leaked');
+        }
+    }
+
+    protected function assertNoSigningCredentials(ZipArchive $zip, string $build): void
+    {
+        $files = [];
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $files[$zip->getNameIndex($i)] = $zip->getFromIndex($i);
+        }
+        $zip->close();
+
+        $this->assertSame([], array_keys(array_filter($files, fn ($contents) => str_contains((string) $contents, 'leaked'))), "{$build} build");
+        $this->assertStringContainsString('APP_NAME=Test', $files['.env']);
+        $this->assertStringContainsString('APP_NAME=Test', $files['.env.production']);
+
+        // Only the folder in the project root is left out.
+        $this->assertArrayHasKey('app/credentials/Login.php', $files);
+    }
 
     /**
      * @return array{ran: array<int, string>, tasks: array<int, string>, skipped: array<int, string>}
