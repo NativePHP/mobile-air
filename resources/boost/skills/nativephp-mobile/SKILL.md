@@ -377,6 +377,9 @@ Built into core (`Native\Mobile\Facades`):
   Blade has `@ios` / `@android` blocks.
 - `AppBackgrounded` and `AppForegrounded($secondsAway)` fire when the app leaves and returns (not on cold launch);
   `onResume()` doesn't.
+- `NotificationTapped($action, $id, $data, $text)` (`BroadcastsGlobally`) fires when the user opens a push or local
+  notification. A cold launch waits until the first screen is live. `$action` is `default` for a tap or the iOS
+  action identifier, `$data` is the custom payload, and `$text` is the iOS text-input reply, if any.
 
 Everything else is a plugin. The official ones are camera, microphone, browser, network, share, media-player, vibe
 (websockets), biometrics, geolocation, scanner, secure-storage and firebase (push). Biometrics, geolocation, scanner,
