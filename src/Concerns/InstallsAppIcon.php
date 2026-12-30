@@ -9,17 +9,48 @@ trait InstallsAppIcon
     public function installIosIcon()
     {
         $iconPath = public_path('icon.png');
+        $directory = base_path('nativephp/ios/NativePHP/Assets.xcassets/AppIcon.appiconset');
+        $hasIcon = File::exists($iconPath) && $this->validateIosIcon($iconPath);
 
-        if (! File::exists($iconPath)) {
+        if ($hasIcon) {
+            File::ensureDirectoryExists($directory);
+            File::copy($iconPath, $directory.'/icon.png');
+        }
+
+        $variants = [];
+        $removed = false;
+        foreach (['dark', 'tinted'] as $appearance) {
+            $filename = "icon-{$appearance}.png";
+            $source = public_path($filename);
+            $target = $directory.'/'.$filename;
+
+            if ($hasIcon && File::exists($source) && $this->validateIosIcon($source, variant: true)) {
+                File::copy($source, $target);
+                $variants[$appearance] = $filename;
+            } elseif (File::exists($target)) {
+                File::delete($target);
+                $removed = true;
+            }
+        }
+
+        // Leave single-icon projects alone unless a previous build installed variants.
+        if (! $variants && ! $removed) {
             return;
         }
 
-        if ($this->validateIosIcon($iconPath)) {
-            @copy($iconPath, base_path('nativephp/ios/NativePHP/Assets.xcassets/AppIcon.appiconset/icon.png'));
+        $catalog = File::json(__DIR__.'/../../resources/xcode/NativePHP/Assets.xcassets/AppIcon.appiconset/Contents.json');
+        foreach ($variants as $appearance => $filename) {
+            $catalog['images'][] = [
+                ...$catalog['images'][0],
+                'filename' => $filename,
+                'appearances' => [['appearance' => 'luminosity', 'value' => $appearance]],
+            ];
         }
+
+        File::put($directory.'/Contents.json', json_encode($catalog, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     }
 
-    private function validateIosIcon(string $iconPath): bool
+    private function validateIosIcon(string $iconPath, bool $variant = false): bool
     {
         if (! $image = @imagecreatefrompng($iconPath)) {
             return false;
@@ -27,6 +58,11 @@ trait InstallsAppIcon
 
         $width = imagesx($image);
         $height = imagesy($image);
+
+        // Appearance artwork can use transparency, but must fit the exact Xcode slot.
+        if ($variant) {
+            return $width === 1024 && $height === 1024;
+        }
 
         if ($width !== $height) {
             imagedestroy($image);
