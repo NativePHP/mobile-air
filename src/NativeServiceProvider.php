@@ -357,7 +357,8 @@ class NativeServiceProvider extends PackageServiceProvider
         // Registered as a view creator rather than a replacement 'blade'
         // engine: the engine resolver is a single slot, and Livewire parks
         // its ExtendedCompilerEngine there to bind `$this` inside component
-        // views — replacing it breaks every `$this->...` in Livewire blades.
+        // views — replacing it for good breaks every `$this->...` in Livewire
+        // blades. NativeViewEngine sits there only while a view renders.
         // Creators are multi-listener and fire before each view (including
         // nested @includes) evaluates, which is all this guard needs.
         $this->app['view']->creator('*', function ($view) {
