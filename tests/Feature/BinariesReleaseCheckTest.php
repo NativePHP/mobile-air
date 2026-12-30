@@ -8,15 +8,17 @@ use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Commands\RunCommand;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\InstalledTemplate;
 use Native\Mobile\Support\PhpBinaries;
 use Tests\TestCase;
 
 /**
  * `native:run` says when the PHP binaries in the platform project aren't the
- * release this version of nativephp/mobile installs.
+ * release this version of nativephp/mobile installs, or when the native
+ * project was copied from another version of nativephp/mobile.
  *
  * The build itself is stubbed out, and so is `native:install`, which records
- * the release the way a successful install does.
+ * both the way a successful install does.
  */
 class BinariesReleaseCheckTest extends TestCase
 {
@@ -28,6 +30,7 @@ class BinariesReleaseCheckTest extends TestCase
 
         $this->projectPath = sys_get_temp_dir().'/nativephp_binaries_check_test_'.uniqid();
         File::ensureDirectoryExists($this->projectPath.'/nativephp/android');
+        InstalledTemplate::record($this->projectPath.'/nativephp/android');
         app()->setBasePath($this->projectPath);
 
         FakeInstallCommand::$calls = [];
@@ -203,6 +206,79 @@ class BinariesReleaseCheckTest extends TestCase
             ->assertSuccessful();
     }
 
+    public function test_it_offers_to_reinstall_a_native_project_copied_from_another_version(): void
+    {
+        InstalledBinaries::record($this->projectPath.'/nativephp/android');
+        $this->writeTemplate('4.9.0');
+
+        $this->artisan('native:run', ['os' => 'android'])
+            ->expectsOutputToContain('nativephp/android was copied from nativephp/mobile 4.9.0')
+            ->expectsConfirmation('Run `native:install android` now?', 'yes')
+            ->assertSuccessful();
+
+        $this->assertSame([['platform' => 'android', 'force' => false]], FakeInstallCommand::$calls);
+        $this->assertSame(InstalledTemplate::expected(), InstalledTemplate::read($this->projectPath.'/nativephp/android'));
+    }
+
+    /**
+     * Only an earlier nativephp/mobile leaves no record, so the first release
+     * that writes one still catches the template changes it ships with.
+     */
+    public function test_a_native_project_without_a_record_is_from_an_earlier_version(): void
+    {
+        InstalledBinaries::record($this->projectPath.'/nativephp/android');
+        InstalledTemplate::forget($this->projectPath.'/nativephp/android');
+
+        Artisan::call('native:run', ['os' => 'android', '--no-interaction' => true]);
+
+        $this->assertStringContainsString(
+            'nativephp/android was copied from an earlier version, but this is nativephp/mobile '.InstalledTemplate::describe(InstalledTemplate::expected()).'.',
+            preg_replace('/\s+/', ' ', Artisan::output())
+        );
+        $this->assertSame([['platform' => 'android', 'force' => false]], FakeInstallCommand::$calls);
+    }
+
+    public function test_declining_still_builds_the_old_native_project(): void
+    {
+        InstalledBinaries::record($this->projectPath.'/nativephp/android');
+        $this->writeTemplate('4.9.0');
+
+        $this->artisan('native:run', ['os' => 'android'])
+            ->expectsConfirmation('Run `native:install android` now?', 'no')
+            ->expectsOutputToContain('Building the old native project')
+            ->assertSuccessful();
+
+        $this->assertSame([], FakeInstallCommand::$calls);
+        $this->assertTrue(RunCommandWithoutBuild::$built);
+    }
+
+    public function test_a_failed_reinstall_of_the_native_project_stops_the_run(): void
+    {
+        InstalledBinaries::record($this->projectPath.'/nativephp/android');
+        $this->writeTemplate('4.9.0');
+        FakeInstallCommand::$exitCode = 1;
+
+        $this->artisan('native:run', ['os' => 'android'])
+            ->expectsConfirmation('Run `native:install android` now?', 'yes')
+            ->expectsOutputToContain('native:install failed')
+            ->assertFailed();
+
+        $this->assertFalse(RunCommandWithoutBuild::$built);
+    }
+
+    public function test_stale_binaries_and_a_stale_native_project_ask_once(): void
+    {
+        $this->writeRecord('3.1.0');
+        $this->writeTemplate('4.9.0');
+
+        $this->artisan('native:run', ['os' => 'android'])
+            ->expectsConfirmation('Run `native:install android --force` now?', 'no')
+            ->doesntExpectOutputToContain('was copied from')
+            ->assertSuccessful();
+
+        $this->assertTrue(RunCommandWithoutBuild::$built);
+    }
+
     private function setBranch(?string $branch): void
     {
         if ($branch === null) {
@@ -221,6 +297,14 @@ class BinariesReleaseCheckTest extends TestCase
         File::put(
             $this->projectPath.'/nativephp/android/'.InstalledBinaries::FILE,
             json_encode(['release' => $release, 'branch' => $branch])
+        );
+    }
+
+    private function writeTemplate(string $version): void
+    {
+        File::put(
+            $this->projectPath.'/nativephp/android/'.InstalledTemplate::FILE,
+            json_encode(['version' => $version, 'reference' => 'd35a9c4fedabe5b34cdd40cfe5b6a365b3c60081'])
         );
     }
 }
@@ -265,6 +349,7 @@ class FakeInstallCommand extends Command
 
         if (self::$exitCode === 0) {
             InstalledBinaries::record(base_path('nativephp/'.$this->argument('platform')));
+            InstalledTemplate::record(base_path('nativephp/'.$this->argument('platform')));
         }
 
         return self::$exitCode;

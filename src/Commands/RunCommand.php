@@ -12,6 +12,7 @@ use Native\Mobile\Concerns\RunsAndroid;
 use Native\Mobile\Concerns\RunsIos;
 use Native\Mobile\Plugins\PluginRegistry;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\InstalledTemplate;
 use Native\Mobile\Support\PhpBinaries;
 use Native\Mobile\Support\PhpVersions;
 
@@ -164,6 +165,15 @@ class RunCommand extends Command
             return $json
                 ? $this->emitRunResult(array_merge(
                     ['ok' => false, 'stage' => 'validate', 'error' => 'binaries_check_failed'],
+                    $this->runFailure ?? [],
+                ))
+                : self::FAILURE;
+        }
+
+        if (! $this->ensureTemplateMatchesPackage($os)) {
+            return $json
+                ? $this->emitRunResult(array_merge(
+                    ['ok' => false, 'stage' => 'validate', 'error' => 'template_check_failed'],
                     $this->runFailure ?? [],
                 ))
                 : self::FAILURE;
@@ -469,43 +479,82 @@ class RunCommand extends Command
             return true;
         }
 
-        warning(sprintf(
+        $problem = sprintf(
             'nativephp/%s has PHP binaries release %s, but %s %s.',
             $os,
             InstalledBinaries::describe($installed),
             $source,
             InstalledBinaries::describe($expected),
-        ));
+        );
+
+        warning($problem);
         note('Only `native:install` replaces the binaries. Updating nativephp/mobile or changing '
             .'NATIVEPHP_BIN_BRANCH leaves the old ones in place. The app will still build, but anything '
             .'that needs release '.InstalledBinaries::describe($expected).' can fail on the device.');
 
+        return $this->offerReinstall($os, $problem, force: true, declined: 'Building with release '
+            .InstalledBinaries::describe($installed).'. Run `php artisan native:install --force` when you\'re ready.');
+    }
+
+    /**
+     * Offer to reinstall when nativephp/{os} was copied from another version
+     * of nativephp/mobile, which a release that keeps the binaries pin would
+     * otherwise build without a word.
+     */
+    protected function ensureTemplateMatchesPackage(string $os): bool
+    {
+        $platformPath = base_path('nativephp/'.$os);
+        $expected = InstalledTemplate::expected();
+        $binaries = InstalledBinaries::read($platformPath);
+
+        // Stale binaries were already offered the reinstall that fixes this too.
+        if (! is_dir($platformPath) || $expected === null || ($binaries !== null && $binaries !== InstalledBinaries::expected())) {
+            return true;
+        }
+
+        $installed = InstalledTemplate::read($platformPath);
+
+        if ($installed === $expected) {
+            return true;
+        }
+
+        $problem = sprintf(
+            'nativephp/%s was copied from %s, but this is nativephp/mobile %s.',
+            $os,
+            $installed === null ? 'an earlier version' : 'nativephp/mobile '.InstalledTemplate::describe($installed),
+            InstalledTemplate::describe($expected),
+        );
+
+        warning($problem);
+        note('Only `native:install` copies the native project. Updating nativephp/mobile leaves the old one '
+            .'in place, so the app builds without this version\'s native changes.');
+
+        // The binaries are current, so --force would only download them again.
+        return $this->offerReinstall($os, $problem, force: false, declined: 'Building the old native project. '
+            ."Run `php artisan native:install {$os}` when you're ready.");
+    }
+
+    private function offerReinstall(string $os, string $problem, bool $force, string $declined): bool
+    {
+        $flag = $force ? ' --force' : '';
+
         // Never auto-reinstall in machine mode; surface the mismatch instead.
         if ($this->option('json')) {
-            $this->failRun('validate', sprintf(
-                'nativephp/%s has PHP binaries release %s, but %s %s.',
-                $os,
-                InstalledBinaries::describe($installed),
-                $source,
-                InstalledBinaries::describe($expected),
-            ), [
-                'hint' => "Run `php artisan native:install {$os} --force`, then retry.",
+            $this->failRun('validate', $problem, [
+                'hint' => "Run `php artisan native:install {$os}{$flag}`, then retry.",
             ]);
 
             return false;
         }
 
-        if (! confirm("Run `native:install {$os} --force` now?", default: true)) {
-            note('Building with release '.InstalledBinaries::describe($installed).'. '
-                .'Run `php artisan native:install --force` when you\'re ready.');
+        if (! confirm("Run `native:install {$os}{$flag}` now?", default: true)) {
+            note($declined);
 
             return true;
         }
 
-        $exitCode = $this->call('native:install', ['platform' => $os, '--force' => true]);
-
-        if ($exitCode !== 0) {
-            error('native:install --force failed. Resolve the install error and retry.');
+        if ($this->call('native:install', ['platform' => $os, '--force' => $force]) !== 0) {
+            error("native:install{$flag} failed. Resolve the install error and retry.");
 
             return false;
         }

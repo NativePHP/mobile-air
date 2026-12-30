@@ -5,6 +5,7 @@ namespace Native\Mobile\Concerns;
 use GuzzleHttp\Exception\TransferException;
 use Illuminate\Support\Facades\File;
 use Native\Mobile\Support\InstalledBinaries;
+use Native\Mobile\Support\InstalledTemplate;
 use Native\Mobile\Support\PhpBinaries;
 use Native\Mobile\Support\TransferFailure;
 use ZipArchive;
@@ -52,10 +53,13 @@ trait InstallsAndroid
         }
 
         File::ensureDirectoryExists($androidPath);
+        InstalledTemplate::forget($androidPath);
 
         $source = base_path('vendor/nativephp/mobile/resources/androidstudio');
 
         $this->components->task('Creating Android project', fn () => $this->platformOptimizedCopy($source, $androidPath));
+
+        InstalledTemplate::record($androidPath);
     }
 
     private function writeAndroidTheme(): void
