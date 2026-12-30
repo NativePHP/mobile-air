@@ -954,6 +954,17 @@ abstract class Element
     }
 
     /**
+     * Move an element numbered in a Blade component's slot under the
+     * position the slot took where it was echoed.
+     *
+     * @internal Set by NativeElementCollector.
+     */
+    public function placeWithin(string $block): static
+    {
+        return $this->placeAt($block.':0.'.($this->treePosition ?? '0'));
+    }
+
+    /**
      * FNV-1a 32-bit hash. Used to derive stable node ids from key-paths.
      * Uses PHP's built-in `hash('fnv1a32', ...)` C implementation — `toArray()`
      * calls this per keyed node, which can be thousands per frame.

@@ -191,6 +191,12 @@ abstract class NativeComponent
     /** Layout class for this screen (set by router from route metadata). */
     protected ?string $nativeLayout = null;
 
+    /** Pattern of the route that resolved to this screen, e.g. `/chats/{id}` (set by router). */
+    protected ?string $nativeRoutePattern = null;
+
+    /** Pattern of that route's parent, when it was registered with ->children() (set by router). */
+    protected ?string $nativeParentRoutePattern = null;
+
     /** Imperative navbar overrides — merged onto layout's NavBar at render time. */
     protected array $nativePendingNavBarState = [];
 
@@ -637,6 +643,12 @@ abstract class NativeComponent
      *   screen's navigationOptions() and pendingNavBarState, and wraps
      *   via native chrome or the custom Column path per
      *   `NativeLayout::usesNativeChrome()`.
+     * - Each bar is told which screen it is on (`forScreen()`) and takes
+     *   its own defaults from that: a TabBar hides and a NavBar shows its
+     *   back button on a child route. The rules live on the bars; this
+     *   method only hands them the screen. The tab bar also gets the
+     *   screen's ancestor routes, so a child screen keeps its parent's
+     *   tab highlighted.
      */
     protected function wrapWithChrome(Element $content): Element
     {
@@ -702,43 +714,50 @@ abstract class NativeComponent
                 $navBar->defaultFont($layout->chromeFont());
             }
         }
+        // The bar takes its own defaults from the screen it is on (see
+        // NavBar::forScreen()). After the screen's options and state are
+        // merged, which beat those defaults.
+        $navBar?->forScreen($this);
 
         $tabBar = null;
         $tabOptions = null;
         if ($inlineBottomNav !== null) {
             $tabOptions = $this->tabBarOptions();
-            $tabBar = TabBar::fromElement($inlineBottomNav);
+            $tabBar = TabBar::fromElement($inlineBottomNav)->forScreen($this, $tabOptions);
             $tabBar->defaultFont($layout?->chromeFont());
-            // Auto-highlight the tab owning the current URI — unless the
+            // Auto-highlight the tab owning this screen (its own URL, a
+            // parent route's tab, or the longest URL prefix) — unless the
             // blade marked one `active` explicitly (highlight() respects
             // explicit choices on inline items).
             $currentUri = $this->nativeRouter?->currentUri();
             if ($currentUri !== null || $tabOptions?->highlight !== null) {
-                $tabBar->highlight($currentUri, $tabOptions?->highlight);
+                $tabBar->highlight($currentUri, $tabOptions?->highlight, $this->ancestorRoutes());
             }
         } elseif (! $hasCustomBottomNav && $layout !== null) {
             $tabBar = $layout->tabBar($this);
             if ($tabBar !== null) {
                 $tabOptions = $this->tabBarOptionsWithPendingState();
-                // Per-screen opt-out ($hidesTabBar shortcut + tabBarOptions()
-                // builder), mirroring the NavBar handling above. On the
-                // custom-Column path hiding is identical to the layout
+                if (! empty($this->nativePendingTabBarState)) {
+                    $tabBar->mergeState($this->nativePendingTabBarState);
+                }
+                // The bar takes its own defaults, and the screen's say
+                // about it, from the screen it is on (see
+                // TabBar::forScreen()), and decides whether it hides. On
+                // the custom-Column path hiding is identical to the layout
                 // returning null — dropping the bar also hands the bottom
                 // safe-area edge back to the wrapper in buildChromeColumn().
-                // The native-chrome path instead keeps the config and folds a
-                // `hide_tab_bar` prop onto the sentinel, so the TabView
+                // The native-chrome path instead keeps the config and folds
+                // a `hide_tab_bar` prop onto the sentinel, so the TabView
                 // survives for tab switching.
-                if (! $usesNativeChrome && $this->resolveHideTabBar($tabOptions)) {
+                $tabBar->forScreen($this, $tabOptions);
+                if (! $usesNativeChrome && $tabBar->isHidden()) {
                     $tabBar = null;
                 }
             }
             if ($tabBar !== null) {
-                if (! empty($this->nativePendingTabBarState)) {
-                    $tabBar->mergeState($this->nativePendingTabBarState);
-                }
                 $currentUri = $this->nativeRouter?->currentUri();
                 if ($currentUri !== null || $tabOptions?->highlight !== null) {
-                    $tabBar->highlight($currentUri, $tabOptions?->highlight);
+                    $tabBar->highlight($currentUri, $tabOptions?->highlight, $this->ancestorRoutes());
                 }
                 $tabBar->defaultFont($layout->chromeFont());
             }
@@ -1034,6 +1053,17 @@ abstract class NativeComponent
     ): Element {
         if ($tabBar !== null) {
             $root = NativeRootTabs::make();
+            // A caller with the older signature hasn't told the bar which
+            // screen it is on.
+            if (func_num_args() < 5) {
+                $tabOptions = $this->tabBarOptionsWithPendingState();
+                $tabBar->forScreen($this, $tabOptions);
+            }
+            // Whether the tab bar hides on this screen (`hideTabBar`) or was
+            // kept on purpose (`showTabBar`) comes with the bar's own props,
+            // see TabBar::isHidden(). Flat props, so the iOS / Android
+            // renderers don't need to re-derive visibility from URI matching
+            // or `nav_back`.
             $attrs = $tabBar->toRootProps();
 
             // Fold NavBar config in via nav-prefixed keys when both exist
@@ -1059,21 +1089,6 @@ abstract class NativeComponent
             // stack it finds its root and the screens above it in any frame.
             $attrs['stackUris'] = array_column($this->nativeRouter?->getStackEntries() ?? [], 'uri');
 
-            if (func_num_args() < 5) {
-                $tabOptions = $this->tabBarOptionsWithPendingState();
-            }
-
-            // Per-screen tab-bar overrides ($hidesTabBar shortcut +
-            // tabBarOptions() builder). Folded onto the chrome sentinel
-            // as flat props so the iOS / Android renderers don't need to
-            // re-derive visibility from URI matching or `nav_back`.
-            if ($this->resolveHideTabBar($tabOptions)) {
-                $attrs['hideTabBar'] = true;
-            } elseif ($tabOptions?->hidden === false) {
-                // An explicit `hidden(false)` keeps the bar on this screen
-                // even when it is a pushed screen and the bar hides on push.
-                $attrs['showTabBar'] = true;
-            }
             // Per-screen nav-bar opt-out, same shape as `hideTabBar` — the
             // renderers hide the toolbar for this destination only.
             if ($navBar !== null && $this->shouldHideNavBar()) {
@@ -1522,12 +1537,12 @@ abstract class NativeComponent
     /**
      * Resolved "should the tab bar be hidden on this screen?" — combines
      * the boolean shortcut and the builder. The builder wins on conflict
-     * (more explicit). Used by [wrapWithNativeChrome] to fold the
-     * `hide_tab_bar` prop onto the chrome sentinel.
+     * (more explicit). The bar's own value and its route default are not in
+     * here, see TabBar::isHidden().
      */
     public function shouldHideTabBar(): bool
     {
-        return $this->resolveHideTabBar($this->tabBarOptionsWithPendingState());
+        return $this->hidesTabBarWith($this->tabBarOptionsWithPendingState()) ?? false;
     }
 
     /**
@@ -1565,13 +1580,16 @@ abstract class NativeComponent
         return $options;
     }
 
-    private function resolveHideTabBar(?TabBarOptions $options): bool
+    /**
+     * What this screen says about its tab bar, given its options: true to
+     * hide it, false to keep it, null for no say. `$hidesTabBar` can only
+     * hide, because false is also its value when nobody touched it.
+     *
+     * @internal Read by TabBar::forScreen().
+     */
+    public function hidesTabBarWith(?TabBarOptions $options): ?bool
     {
-        if ($options !== null && $options->hidden !== null) {
-            return $options->isHidden();
-        }
-
-        return $this->hidesTabBar;
+        return $options?->hidden ?? ($this->hidesTabBar ? true : null);
     }
 
     /**
@@ -1605,6 +1623,47 @@ abstract class NativeComponent
     public function setLayout(?string $layoutClass): void
     {
         $this->nativeLayout = $layoutClass;
+    }
+
+    /**
+     * Set by the router alongside setLayout(): the pattern of the route
+     * that resolved to this screen, and the pattern of its parent route
+     * when it was registered with `->children()`.
+     */
+    public function setRoutePattern(?string $pattern, ?string $parentPattern): void
+    {
+        $this->nativeRoutePattern = $pattern;
+        $this->nativeParentRoutePattern = $parentPattern;
+    }
+
+    /**
+     * True when this screen's route was declared a child of another:
+     *
+     *     Route::native('/chats', Chats::class)->children(
+     *         Route::native('{id}', ChatDetail::class), // /chats/{id}
+     *     );
+     *
+     * This is a fact about the screen, not a rule. The bars read it and
+     * apply their own defaults: TabBar hides on a child route and NavBar
+     * shows its back button (see their `forScreen()`), and a `hidden` /
+     * `back` set on the bar wins over those defaults.
+     */
+    public function isChildScreen(): bool
+    {
+        return $this->nativeParentRoutePattern !== null;
+    }
+
+    /**
+     * Patterns of this screen's ancestor routes, nearest first. Empty for
+     * a screen with no parent or no route (e.g. mounted directly in a test).
+     *
+     * @return list<string>
+     */
+    private function ancestorRoutes(): array
+    {
+        return $this->nativeRoutePattern !== null
+            ? NativeRouter::ancestorsOf($this->nativeRoutePattern)
+            : [];
     }
 
     /**
