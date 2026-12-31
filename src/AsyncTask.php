@@ -6,11 +6,11 @@ use Closure;
 use Native\Mobile\Testing\FakeAsyncTask;
 
 /**
- * Run a static closure (or a subclass's `handle()`) on a background PHP thread
- * and receive the result in a component callback that can update UI state.
+ * Run a closure (or a subclass's `handle()`) on a background PHP thread and
+ * receive the result in a component callback, which can update UI state.
  *
  * ```php
- * AsyncTask::dispatch(static fn () => ExpensiveReport::build()->toArray())
+ * AsyncTask::dispatch(fn () => ExpensiveReport::build()->toArray())
  *     ->finished(fn (array $result) => $this->report = $result)
  *     ->failed(fn (\Throwable $e) => $this->error = $e->getMessage());
  * ```
@@ -46,10 +46,13 @@ class AsyncTask
     /**
      * Dispatch a background task.
      *
-     * On the base class, the first argument is the work: a **static** closure
-     * (enforced — a closure bound to `$this` throws, since it can't cross the
-     * thread boundary). On a subclass, the arguments are forwarded to the
-     * subclass's `handle()` in the background context.
+     * On the base class, the first argument is the work: a closure. On a
+     * subclass, the arguments are forwarded to the subclass's `handle()`
+     * in the background context.
+     *
+     * Work that uses `$this` takes a copy of it along and runs on that. What
+     * it assigns there the screen never sees. Set the state of the screen
+     * in `finished()`, as that is handed what the work returned there.
      */
     public static function dispatch(mixed ...$args): PendingAsyncTask
     {
@@ -58,7 +61,7 @@ class AsyncTask
 
             if (! $work instanceof Closure) {
                 throw new \InvalidArgumentException(
-                    'AsyncTask::dispatch() expects a static closure. To dispatch a task class, '
+                    'AsyncTask::dispatch() expects a closure. To dispatch a task class, '
                     .'extend AsyncTask and call YourTask::dispatch(...$args).'
                 );
             }
@@ -76,7 +79,7 @@ class AsyncTask
      *
      * @param  array<array-key, Closure>  $work
      *
-     * @throws \InvalidArgumentException when a value is no closure, or a closure is not static
+     * @throws \InvalidArgumentException when a value is no closure
      */
     public static function all(array $work): PendingAsyncTaskGroup
     {

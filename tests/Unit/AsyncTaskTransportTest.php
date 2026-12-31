@@ -1,12 +1,14 @@
 <?php
 
 use Illuminate\Encryption\Encrypter;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Str;
 use Illuminate\View\ViewException;
+use Laravel\SerializableClosure\SerializableClosure;
 use Native\Mobile\AsyncTask;
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\Elements\Column;
@@ -24,6 +26,10 @@ use Native\Mobile\Testing\FakeBridge;
 use Native\Mobile\Testing\Native;
 use Symfony\Component\Process\Process;
 use Tests\Fixtures\Edge\MemoTone;
+use Tests\Fixtures\Edge\WorkScreen;
+use Tests\Fixtures\Reporter;
+use Tests\Fixtures\ReportJob;
+use Tests\Fixtures\ReportRecord;
 use Tests\Support\AsyncScreenDouble;
 
 /**
@@ -606,88 +612,220 @@ class ArgumentsTask extends AsyncTask
     }
 }
 
+/**
+ * What a door refuses, under the fake or not, as the developer gets it:
+ * thrown, or given to failed(). Nothing was dispatched by that time.
+ */
+function refusedAt(Closure $door, mixed $given, bool $faked = false): InvalidArgumentException|AsyncTaskException|null
+{
+    $bridge = WaitEventBridge::bind();
+    $fake = $faked ? AsyncTask::fake() : null;
+    $screen = liveScreen();
+    $refusal = null;
+
+    try {
+        $door($given, function (AsyncTaskException $e) use (&$refusal) {
+            $refusal = $e;
+        });
+    } catch (InvalidArgumentException $e) {
+        $refusal = $e;
+    }
+
+    expect($bridge->callsTo('AsyncTask.Dispatch'))->toBe([])
+        ->and($fake?->count())->toBe($faked ? 0 : null);
+
+    return $refusal;
+}
+
+function containerRefusal(string $path): string
+{
+    return "{$path} is Laravel's container, so the copy would take the whole application along. Copy what it needs into variables first, and resolve a service inside the work instead.";
+}
+
+function resourceRefusal(string $holder): string
+{
+    return "{$holder} holds a resource, such as an open file or a connection. A resource cannot leave this PHP. Open it inside the work instead.";
+}
+
+const GENERATOR_REFUSAL = "Serialization of 'Generator' is not allowed. What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work.";
+
 describe('what a dispatch refuses', function () {
     afterEach(function () {
         NativeComponent::restoreActive(null);
     });
 
-    it('is refused in the same words at every door, under the fake too, and nothing is dispatched', function (bool $faked, string $expected, string $work, string $holder, Closure $door, Closure $hold, string $reason) {
-        $bridge = WaitEventBridge::bind();
-        $fake = $faked ? AsyncTask::fake() : null;
-        $screen = liveScreen();
-        $refusal = null;
-
-        try {
-            $door($hold(), function (AsyncTaskException $e) use (&$refusal) {
-                $refusal = $e;
-            });
-        } catch (InvalidArgumentException $e) {
-            $refusal = $e;
-        }
+    it('is refused in the same words at every door, under the fake too, and nothing is dispatched', function (bool $faked, string $expected, string $named, Closure $door, Closure $work, string $reason) {
+        $refusal = refusedAt($door, $work(new WorkScreen), $faked);
 
         expect($refusal)->toBeInstanceOf($expected)
-            ->and($refusal->getMessage())->toBe("{$work} could not be serialized: ".sprintf($reason, $holder))
-            ->and($refusal instanceof AsyncTaskException ? $refusal->originalClass() : $refusal::class)->toBe(InvalidArgumentException::class)
-            ->and($bridge->callsTo('AsyncTask.Dispatch'))->toBe([])
-            ->and($fake?->count())->toBe($faked ? 0 : null);
+            ->and($refusal->getMessage())->toBe("{$named} could not be serialized: {$reason}")
+            ->and($refusal instanceof AsyncTaskException ? $refusal->originalClass() : $refusal::class)->toBe(InvalidArgumentException::class);
     })->with([
         'for real' => false,
         'under the fake' => true,
     ])->with([
         'dispatch() and start()' => [
-            InvalidArgumentException::class, 'The async work', 'The captured variable $held',
-            fn (mixed $held) => AsyncTask::dispatch(static fn () => $held)->start(),
+            InvalidArgumentException::class, 'The async work',
+            fn (Closure $work) => AsyncTask::dispatch($work)->start(),
         ],
         'dispatch(), let go of' => [
-            AsyncTaskException::class, 'The async work', 'The captured variable $held',
-            fn (mixed $held, Closure $failed) => AsyncTask::dispatch(static fn () => $held)->failed($failed),
+            AsyncTaskException::class, 'The async work',
+            fn (Closure $work, Closure $failed) => AsyncTask::dispatch($work)->failed($failed),
         ],
-        'a task class and start()' => [
-            InvalidArgumentException::class, 'The async work', 'Argument 2 of '.ArgumentsTask::class.'::dispatch()',
-            fn (mixed $held) => ArgumentsTask::dispatch(1, $held)->start(),
-        ],
-        'a task class, let go of' => [
-            AsyncTaskException::class, 'The async work', 'Argument 2 of '.ArgumentsTask::class.'::dispatch()',
-            fn (mixed $held, Closure $failed) => ArgumentsTask::dispatch(1, $held)->failed($failed),
+        'the async() of a component' => [
+            InvalidArgumentException::class, 'The async work',
+            fn (Closure $work) => (new WorkScreen)->dispatchAsync($work)->start(),
         ],
         'all() and start()' => [
-            InvalidArgumentException::class, 'The async work under [orders]', 'The captured variable $held',
-            fn (mixed $held) => AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $held])->start(),
+            InvalidArgumentException::class, 'The async work under [orders]',
+            fn (Closure $work) => AsyncTask::all(['users' => fn () => 1, 'orders' => $work])->start(),
         ],
         'all() and wait()' => [
-            InvalidArgumentException::class, 'The async work under [orders]', 'The captured variable $held',
-            fn (mixed $held) => AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $held])->wait(),
+            InvalidArgumentException::class, 'The async work under [orders]',
+            fn (Closure $work) => AsyncTask::all(['users' => fn () => 1, 'orders' => $work])->wait(),
         ],
         'all(), let go of' => [
-            AsyncTaskException::class, 'The async work under [orders]', 'The captured variable $held',
-            fn (mixed $held, Closure $failed) => AsyncTask::all(['users' => static fn () => 1, 'orders' => static fn () => $held])->failed($failed),
+            AsyncTaskException::class, 'The async work under [orders]',
+            fn (Closure $work, Closure $failed) => AsyncTask::all(['users' => fn () => 1, 'orders' => $work])->failed($failed),
         ],
         'the first closure of all()' => [
-            InvalidArgumentException::class, 'The async work under [users]', 'The captured variable $held',
-            fn (mixed $held) => AsyncTask::all(['users' => static fn () => $held, 'orders' => static fn () => 1])->start(),
+            InvalidArgumentException::class, 'The async work under [users]',
+            fn (Closure $work) => AsyncTask::all(['users' => $work, 'orders' => fn () => 1])->start(),
         ],
     ])->with([
-        'an open file' => [
-            fn () => fopen('php://memory', 'r'),
-            '%s holds a resource, such as an open file or a connection. A resource cannot leave this PHP. Open it inside the work instead.',
-        ],
-        'a Generator' => [
-            fn () => (static fn () => yield 'row')(),
-            "Serialization of 'Generator' is not allowed. What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work.",
+        'an open file that the work captured' => [function () {
+            $held = fopen('php://memory', 'r');
+
+            return static fn () => $held;
+        }, resourceRefusal('The captured variable $held')],
+        'a Generator that the work captured' => [function () {
+            $held = (static fn () => yield 'row')();
+
+            return static fn () => $held;
+        }, GENERATOR_REFUSAL],
+        "Laravel's container in \$this" => [
+            fn (WorkScreen $screen) => tap($screen, fn () => $screen->held = ['app' => app()])->readsAProperty(),
+            containerRefusal("\$this->held['app']"),
         ],
     ]);
 
-    it('is refused in the same words for a closure that is not static, at dispatch() and at all()', function (Closure $door) {
-        expect(fn () => $door(fn () => 'bound to the test'))->toThrow(
-            InvalidArgumentException::class,
-            'The async work closure must be static (declare it `static function () { ... }`). '
-            .'It runs on a separate PHP thread and cannot capture $this or share component state. '
-            .'Use ->finished() to update state back on the UI thread.'
-        );
+    it('is refused for the arguments of a task class, under the fake too', function (bool $faked, string $expected, Closure $door, Closure $hold, string $reason) {
+        $refusal = refusedAt($door, $hold(), $faked);
+
+        expect($refusal)->toBeInstanceOf($expected)
+            ->and($refusal->getMessage())->toBe('The async work could not be serialized: '.$reason);
     })->with([
-        'dispatch()' => fn (Closure $work) => AsyncTask::dispatch($work),
-        'all()' => fn (Closure $work) => AsyncTask::all([static fn () => 1, $work]),
+        'for real' => false,
+        'under the fake' => true,
+    ])->with([
+        'start()' => [InvalidArgumentException::class, fn (mixed $held) => ArgumentsTask::dispatch(1, $held)->start()],
+        'let go of' => [AsyncTaskException::class, fn (mixed $held, Closure $failed) => ArgumentsTask::dispatch(1, $held)->failed($failed)],
+    ])->with([
+        'an open file' => [fn () => fopen('php://memory', 'r'), resourceRefusal('Argument 2 of ArgumentsTask::dispatch()')],
+        'a Generator' => [fn () => (static fn () => yield 'row')(), GENERATOR_REFUSAL],
+        "Laravel's container" => [fn () => app(), containerRefusal('Argument 2 of ArgumentsTask::dispatch()')],
+        'an object with the container' => [fn () => new Reporter('weekly', ['app' => app()]), containerRefusal("Argument 2 of ArgumentsTask::dispatch()->source['app']")],
     ]);
+
+    it('is refused wherever the work or its $this holds it, by its path', function (Closure $work, string $reason) {
+        $refusal = refusedAt(fn (Closure $work) => AsyncTask::dispatch($work)->start(), $work(new WorkScreen));
+
+        expect($refusal?->getMessage())->toStartWith('The async work could not be serialized: '.$reason);
+    })->with([
+        'the record of a job in $this' => [
+            fn () => (new ReportJob)->setJob(new SyncJob(app(), '{}', 'sync', 'default'))->reads(),
+            containerRefusal('$this->job->container'),
+        ],
+        'a container that a captured variable holds' => [function () {
+            $service = (object) ['app' => app()];
+
+            return static fn () => $service;
+        }, containerRefusal('$service->app')],
+        'a container in the $this of a captured closure' => [function (WorkScreen $screen) {
+            $screen->held = app();
+            $load = $screen->readsAProperty();
+
+            return static fn () => $load();
+        }, containerRefusal('$load\'s $this->held')],
+        'a container captured by a closure in $this' => [function (WorkScreen $screen) {
+            $app = app();
+            $screen->held = static fn () => $app;
+
+            return $screen->readsAProperty();
+        }, containerRefusal('$this->held\'s $app')],
+        'a container in the screen of a service' => [function (WorkScreen $screen) {
+            $screen->held = app();
+            $reporter = new Reporter('weekly', $screen);
+
+            return static fn () => $reporter->source();
+        }, containerRefusal('$reporter->source->held')],
+        'a container past a resource' => [function (WorkScreen $screen) {
+            $screen->held = [fopen('php://memory', 'r'), app()];
+
+            return $screen->readsAProperty();
+        }, containerRefusal('$this->held[1]')],
+        'a container in a closure that was wrapped already' => [function () {
+            $app = app();
+            $load = SerializableClosure::unsigned(static fn () => $app);
+
+            return static fn () => $load;
+        }, containerRefusal('$load\'s $app')],
+        'a resource in $this' => [
+            fn (WorkScreen $screen) => tap($screen, fn () => $screen->held = fopen('php://memory', 'r'))->readsAProperty(),
+            '$this holds a resource, such as an open file or a connection. Work that uses $this takes the whole object along. Copy what it needs into variables first.',
+        ],
+        'a resource in two captured variables' => [function () {
+            $first = fopen('php://memory', 'r');
+            $second = fopen('php://memory', 'r');
+
+            return static fn () => [$first, $second];
+        }, resourceRefusal('The captured variable $first')],
+        'a closed resource' => [function () {
+            $closed = tap(fopen('php://memory', 'r'), fclose(...));
+
+            return static fn () => $closed;
+        }, resourceRefusal('The captured variable $closed')],
+        'a resource in the $this of a captured closure' => [function (WorkScreen $screen) {
+            $screen->held = fopen('php://memory', 'r');
+            $load = $screen->readsAProperty();
+
+            return static fn () => $load();
+        }, resourceRefusal('The captured variable $load')],
+        'a $this of an anonymous class' => [
+            fn () => (new class extends WorkScreen {})->readsAProperty(),
+            "Serialization of 'Tests\Fixtures\Edge\WorkScreen@anonymous' is not allowed. What the work takes along must survive serialize().",
+        ],
+        'the static:: of an anonymous class' => [
+            fn () => (new class extends WorkScreen {})->callsStaticInside(),
+            "Serialization of 'Tests\Fixtures\Edge\WorkScreen@anonymous' is not allowed. What the work takes along must survive serialize().",
+        ],
+    ]);
+
+    it('is refused for a closure in a property with that type, in words of the version of the serializer', function () {
+        $screen = new WorkScreen;
+        $screen->typed = fn () => 1;
+
+        expect(fn () => AsyncTask::dispatch($screen->readsAProperty())->start())
+            ->toThrow(InvalidArgumentException::class, 'What the work takes along must survive serialize().');
+    });
+
+    it('does not look into a captured model, as that goes along by its identifier', function () {
+        $bridge = asyncBridge();
+        $record = new ReportRecord;
+        $record->held = app();
+
+        AsyncTask::dispatch(static fn () => $record);
+
+        expect($bridge->callsTo('AsyncTask.Dispatch'))->toHaveCount(1);
+    });
+
+    it('lets work of an anonymous class through that needs neither the class nor $this', function () {
+        $bridge = asyncBridge();
+
+        AsyncTask::dispatch((new class extends WorkScreen {})->usesNothing());
+
+        expect($bridge->callsTo('AsyncTask.Dispatch'))->toHaveCount(1);
+    });
 
     it('does not look at a static variable that the work declares, as that does not go along', function () {
         $bridge = asyncBridge();
