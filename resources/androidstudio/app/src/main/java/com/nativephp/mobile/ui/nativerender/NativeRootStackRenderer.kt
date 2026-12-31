@@ -48,10 +48,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
@@ -426,6 +428,21 @@ fun NativeRootStackRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
         // anything, so the tracker remembers which levels arrived by morph
         // and morphs them back out. See ChromeMorphTracker.
         val morphTracker = remember { ChromeMorphTracker() }
+        // Each level keeps its own saved state (a list's scroll position, any
+        // rememberSaveable) while another level covers it. AnimatedContent
+        // drops a covered level from composition, so without this a level came
+        // back composed from scratch: a scrolled list was back at the top.
+        // A level popped for good forgets its state, so pushing the same URI
+        // again opens it fresh.
+        val levelStates = rememberSaveableStateHolder()
+        val savedLevels = remember { HashSet<String>() }
+        SideEffect {
+            val live = (path + listOfNotNull(rootUri, activeUri)).toSet()
+            savedLevels.filterNot { it in live }.forEach { uri ->
+                levelStates.removeState(uri)
+                savedLevels.remove(uri)
+            }
+        }
         val morphing = morphTracker.settle(
             key = activeUri,
             depth = path.size,
@@ -459,45 +476,48 @@ fun NativeRootStackRenderer(node: NativeUINode, modifier: Modifier = Modifier) {
                 label = "stack-level",
                 modifier = Modifier.fillMaxSize()
             ) { uri ->
-                ChromeMorphPane(
-                    sharedScope = this@SharedTransitionLayout,
-                    paneScope = this@AnimatedContent,
-                    morphing = morphing,
-                    held = uri != activeUri,
-                ) {
-                    // The TopAppBar's nested-scroll connection is attached HERE —
-                    // directly wrapping the screen content — rather than on the
-                    // Scaffold modifier. With the connection on the Scaffold, the
-                    // AnimatedContent transition boundary sat between it and the
-                    // scrolling list, so the list's scroll deltas never reached the
-                    // bar and `collapse`/`enterAlways` never fired. Wrapping the
-                    // content keeps the connection a direct ancestor of the list.
-                    val scrollModifier = if (barReactsToScroll) {
-                        Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
-                    } else {
-                        Modifier
-                    }
-                    val levelPadding = if (uri == activeUri) {
-                        levelPaddings[uri] = padding
-                        padding
-                    } else {
-                        levelPaddings[uri] ?: padding
-                    }
-                    val chromeScrollController = rememberChromeScrollController(scrollBehavior, barReactsToScroll)
-
-                    CompositionLocalProvider(LocalChromeScrollController provides chromeScrollController) {
-                        val levelNode = coordinator.rootNodeCache[uri]?.also { levelNodes[uri] = it } ?: levelNodes[uri]
-                        val levelContent = levelNode?.children?.firstOrNull {
-                            it.type != "top_bar_action" && it.type != "top_bar_title" &&
-                                it.type != "bottom_bar" && !NativeRootHostRegistry.consumes(it.type)
+                savedLevels.add(uri)
+                levelStates.SaveableStateProvider(uri) {
+                    ChromeMorphPane(
+                        sharedScope = this@SharedTransitionLayout,
+                        paneScope = this@AnimatedContent,
+                        morphing = morphing,
+                        held = uri != activeUri,
+                    ) {
+                        // The TopAppBar's nested-scroll connection is attached HERE —
+                        // directly wrapping the screen content — rather than on the
+                        // Scaffold modifier. With the connection on the Scaffold, the
+                        // AnimatedContent transition boundary sat between it and the
+                        // scrolling list, so the list's scroll deltas never reached the
+                        // bar and `collapse`/`enterAlways` never fired. Wrapping the
+                        // content keeps the connection a direct ancestor of the list.
+                        val scrollModifier = if (barReactsToScroll) {
+                            Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+                        } else {
+                            Modifier
                         }
-                        Box(modifier = scrollModifier.fillMaxSize().screenBackground(levelContent).padding(levelPadding)) {
-                            if (levelContent != null) {
-                                NodeView(node = levelContent)
-                            } else if (uri == currentUri && screenContent != null) {
-                                NodeView(node = screenContent)
-                            } else {
-                                Box(modifier = Modifier.fillMaxSize())
+                        val levelPadding = if (uri == activeUri) {
+                            levelPaddings[uri] = padding
+                            padding
+                        } else {
+                            levelPaddings[uri] ?: padding
+                        }
+                        val chromeScrollController = rememberChromeScrollController(scrollBehavior, barReactsToScroll)
+
+                        CompositionLocalProvider(LocalChromeScrollController provides chromeScrollController) {
+                            val levelNode = coordinator.rootNodeCache[uri]?.also { levelNodes[uri] = it } ?: levelNodes[uri]
+                            val levelContent = levelNode?.children?.firstOrNull {
+                                it.type != "top_bar_action" && it.type != "top_bar_title" &&
+                                    it.type != "bottom_bar" && !NativeRootHostRegistry.consumes(it.type)
+                            }
+                            Box(modifier = scrollModifier.fillMaxSize().screenBackground(levelContent).padding(levelPadding)) {
+                                if (levelContent != null) {
+                                    NodeView(node = levelContent)
+                                } else if (uri == currentUri && screenContent != null) {
+                                    NodeView(node = screenContent)
+                                } else {
+                                    Box(modifier = Modifier.fillMaxSize())
+                                }
                             }
                         }
                     }
