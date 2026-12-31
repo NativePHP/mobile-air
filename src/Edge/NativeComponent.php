@@ -4917,7 +4917,7 @@ abstract class NativeComponent
 
     /**
      * Live child component instances mounted by this component's render,
-     * keyed by stable identity: the tag's explicit `key` attribute when
+     * keyed by stable identity: the `key` or `native:key` of the tag when
      * given, else tag name + occurrence index within this render. Reused
      * across frames so a child's own (non-prop) state persists.
      *
@@ -5017,9 +5017,10 @@ abstract class NativeComponent
             throw new \RuntimeException("No child component registered for <native:{$tag}>.");
         }
 
-        // Identity: explicit `key` attribute wins; otherwise tag name +
-        // occurrence index within this parent's render.
-        $key = $attrs['key'] ?? null;
+        // A child is known by the `key` on its tag, or else by its `native:key`,
+        // which arrives as `native-key`. One with neither is known by its tag
+        // and by its position among the others of that tag in this render.
+        $key = $attrs['key'] ?? $attrs['native-key'] ?? null;
         unset($attrs['key']);
 
         if ($key !== null) {
