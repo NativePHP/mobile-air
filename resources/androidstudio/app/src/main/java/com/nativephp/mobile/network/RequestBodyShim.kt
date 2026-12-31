@@ -113,6 +113,25 @@ internal object RequestBodyShim {
         });
     }
 
+    // The bytes of a body that can be encoded without waiting, the way the
+    // browser would: a string or URLSearchParams as UTF-8, or a copy of an
+    // ArrayBuffer or view. Null for anything else (FormData, Blob, streams).
+    function syncBytes(body) {
+        if (typeof body === 'string') {
+            return encoder.encode(body);
+        }
+        if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+            return encoder.encode(body.toString());
+        }
+        if (body instanceof ArrayBuffer) {
+            return new Uint8Array(body.slice(0));
+        }
+        if (ArrayBuffer.isView(body)) {
+            return new Uint8Array(body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength));
+        }
+        return null;
+    }
+
     // fetch(url, init) and fetch(Request)
     var originalFetch = window.fetch;
     window.fetch = function (input, init) {
@@ -133,7 +152,7 @@ internal object RequestBodyShim {
             return originalFetch.apply(this, arguments);
         }
 
-        return req.arrayBuffer().then(function (buffer) {
+        function send(buffer) {
             var contentType = req.headers.get('Content-Type') || '';
             var key = newKey();
             var headers = new Headers(req.headers);
@@ -157,7 +176,18 @@ internal object RequestBodyShim {
                 next.mode = init.mode;
             }
             return originalFetch.call(self, req.url, next);
-        });
+        }
+
+        // A body that can be read now is sent now, in the caller's task. A
+        // fetch made while the page unloads (pagehide, often keepalive) never
+        // starts if it waits for arrayBuffer(): the page is gone before the
+        // promise settles.
+        var bytes = init ? syncBytes(init.body) : null;
+        if (bytes) {
+            return send(bytes);
+        }
+
+        return req.arrayBuffer().then(send);
     };
 
     // XMLHttpRequest
