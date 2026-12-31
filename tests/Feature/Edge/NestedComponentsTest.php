@@ -9,6 +9,7 @@ use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Events\System\AppearanceChanged;
 use Native\Mobile\Testing\Native;
 use Tests\Fixtures\Edge\BadgeChild;
+use Tests\Fixtures\Edge\NativeKeyedHostScreen;
 use Tests\Fixtures\Edge\NestedHostScreen;
 use Tests\Fixtures\Edge\ProgrammaticChild;
 use Tests\Fixtures\Edge\ProgrammaticHostScreen;
@@ -111,8 +112,8 @@ it('syncs native:model inside a child to the child property and fires its hook',
 
 // ── Identity ────────────────────────────────────────
 
-it('keeps state with the key when keyed children reorder', function () {
-    $screen = Native::test(NestedHostScreen::class)
+it('keeps state with the key when keyed children reorder', function (string $host) {
+    $screen = Native::test($host)
         ->tap('bump-a')
         ->set('names', ['b', 'a']);
 
@@ -120,7 +121,10 @@ it('keeps state with the key when keyed children reorder', function () {
 
     expect($children['user-card-child|key:card-a']->clicks)->toBe(1);
     expect($children['user-card-child|key:card-a']->name)->toBe('a');
-});
+})->with([
+    'key' => NestedHostScreen::class,
+    'native:key' => NativeKeyedHostScreen::class,
+]);
 
 it('keeps state with the position when unkeyed children reorder', function () {
     $screen = Native::test(UnkeyedHostScreen::class)
