@@ -1053,7 +1053,8 @@ class NativeRouter
                     return $intent->uri;
 
                 case NavigationIntent::RESTART:
-                    static::debugLog('RESTART: hot reload — PHP will exit, Kotlin handles re-execution');
+                case NavigationIntent::SHUTDOWN:
+                    static::debugLog("{$intent->type}: PHP will exit, Kotlin handles what comes next");
                     // Unmount the entire stack — clean exit
                     while (! empty($this->stack)) {
                         $this->unmountComponent($this->stack[count($this->stack) - 1]['component']);
