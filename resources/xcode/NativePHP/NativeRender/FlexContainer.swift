@@ -759,8 +759,21 @@ struct FlexContainer: Layout {
             // `items-center` column actually spans the full width instead
             // of collapsing to its content's natural width.
             if crossFill {
-                finalCross = containerCross - crossMargin(info)
-                crossPos = (isRow ? bounds.minY : bounds.minX) + crossMarginBefore(info)
+                // `max-w-*` / `max-h-*` caps the fill, and a capped child leaves
+                // room over, which the alignment then places, as in CSS:
+                // `w-full max-w-lg` in an `items-center` column sits in the
+                // middle of a wide screen, not at its leading edge.
+                let available = containerCross - crossMargin(info)
+                let cap = CGFloat((isRow ? childLayout?.maxHeight : childLayout?.maxWidth) ?? 0)
+                finalCross = cap > 0 ? min(cap, available) : available
+                let leftOver = max(0, available - finalCross)
+                let offset: CGFloat
+                switch effectiveAlign {
+                case AlignItems.center: offset = leftOver / 2
+                case AlignItems.end: offset = leftOver
+                default: offset = 0
+                }
+                crossPos = (isRow ? bounds.minY : bounds.minX) + crossMarginBefore(info) + offset
             } else {
                 // Measure the child's natural cross size against the main size
                 // it will actually be placed at, not `.unspecified`. A flexed
