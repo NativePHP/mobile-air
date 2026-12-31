@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
@@ -421,7 +422,8 @@ private fun ResolvedNodeView(node: NativeUINode, overrideModifier: Modifier? = n
         if (node.layout?.overflow == Overflow.HIDDEN) {
             modifier = modifier.nodeClip(radius, node.props)
         }
-        modifier = modifier.nodeGestures(node, interactionSource.takeIf { hasPressFeedback })
+        val hapticView = if (node.type == "pressable" && node.props.getString("haptic").isNotEmpty()) LocalView.current else null
+        modifier = modifier.nodeGestures(node, interactionSource.takeIf { hasPressFeedback }, hapticView)
 
         // `ref` is both the test-targeting handle (Maestro / Compose UI tests)
         // AND the shared-element identity: two screens naming an element the

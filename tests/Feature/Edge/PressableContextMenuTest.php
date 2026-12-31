@@ -49,6 +49,15 @@ function renderPressable(string $test, string $blade, array $data = []): array
     return [NativeElementCollector::collect()->toArray($registry), $registry];
 }
 
+it('passes a haptic name to the device without changing the press callback', function () {
+    [$tree, $registry] = renderPressable('press-haptic', <<<'BLADE'
+        <native:pressable haptic="selection" @press="choose(42)"><native:text>Choose</native:text></native:pressable>
+        BLADE);
+
+    expect($tree['props']['haptic'])->toBe('selection')
+        ->and($registry->resolve($tree['on_press']))->toBe(['method' => 'choose', 'args' => [42]]);
+});
+
 it('opens a context menu on a long press and keeps the tap for @press', function () {
     [$tree, $registry] = renderPressable('context-menu', <<<'BLADE'
         <native:pressable @press="open('42')" :context-menu="$items">

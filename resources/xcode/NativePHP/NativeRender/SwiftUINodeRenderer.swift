@@ -865,6 +865,27 @@ struct NodeTouchModifier: ViewModifier {
 
 // MARK: - Gesture Modifier
 
+/// A plugin may install one player at startup. Tap and VoiceOver activation
+/// use the same path; neither needs another gesture recognizer.
+@MainActor
+enum PressableHaptics {
+    static var player: ((String) -> Void)?
+
+    static func play(for node: NativeUINode) {
+        guard let player, NodeAccessibility.isButton(node) else { return }
+        let name = node.props.getString("haptic")
+        if !name.isEmpty && name != "none" { player(name) }
+    }
+}
+
+@MainActor
+private func activateNode(_ node: NativeUINode) {
+    PressableHaptics.play(for: node)
+    KeyboardFocusPolicy.dispatchPress {
+        NativeElementBridge.sendPressEvent(node.onPress, nodeId: node.id)
+    }
+}
+
 /// Wires onPress / onLongPress callbacks to SwiftUI gestures.
 ///
 /// `.contentShape(Rectangle())` is applied ONLY when the node actually has
@@ -906,9 +927,7 @@ private struct NodeGestureModifier: ViewModifier {
             }
             .nodeModifier(if: pressId != 0) {
                 $0.onTapGesture {
-                    KeyboardFocusPolicy.dispatchPress {
-                        NativeElementBridge.sendPressEvent(pressId, nodeId: nodeId)
-                    }
+                    activateNode(node)
                 }
             }
             .nodeModifier(if: longPressId != 0) {
@@ -961,7 +980,6 @@ private struct NodeAccessibilityModifier: ViewModifier {
         let label = node.props.getString("a11y_label")
         let hint = node.props.getString("a11y_hint")
         let isButton = NodeAccessibility.isButton(node)
-        let nodeId = node.id
         let pressId = node.onPress
 
         content
@@ -983,9 +1001,7 @@ private struct NodeAccessibilityModifier: ViewModifier {
             // a child that is now hidden from VoiceOver.
             .nodeModifier(if: pressId != 0) {
                 $0.accessibilityAction {
-                    KeyboardFocusPolicy.dispatchPress {
-                        NativeElementBridge.sendPressEvent(pressId, nodeId: nodeId)
-                    }
+                    activateNode(node)
                 }
             }
     }

@@ -819,6 +819,10 @@ class NativeElementCollector
             $props['a11y_hint'] = (string) ($attrs['a11y-hint'] ?? $attrs['a11yHint']);
         }
 
+        if ($type === 'pressable' && is_string($attrs['haptic'] ?? null)) {
+            $props['haptic'] = $attrs['haptic'];
+        }
+
         if ($type === 'scroll_view') {
             $scrollView = ScrollView::make();
             static::applyElementProps($scrollView, $attrs);

@@ -120,6 +120,13 @@ describe('streaming path', function () {
         NativeElementCollector::setCallbacks(new CallbackRegistry);
     });
 
+    it('streams the same haptic name for a pressable', function () {
+        NativeElementCollector::openStreaming('pressable', ['haptic' => 'press']);
+        NativeElementCollector::closeStreaming();
+
+        expect($GLOBALS['nphp_stream'][0][4]['haptic'])->toBe('press');
+    });
+
     it('sends scroll view props and accessibility on builtins', function () {
         NativeElementCollector::openStreaming('scroll_view', [
             'axis' => 'horizontal',

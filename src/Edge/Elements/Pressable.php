@@ -18,6 +18,12 @@ class Pressable extends Element
         return $el;
     }
 
+    /** The native haptic provider interprets the name when @press fires. */
+    public function haptic(string $name): static
+    {
+        return $this->setProp('haptic', $name);
+    }
+
     /**
      * Optional `:menu` attribute attaches a tap-to-open dropdown.
      *
@@ -65,6 +71,10 @@ class Pressable extends Element
      */
     public function applyAttributes(array $attrs): void
     {
+        if (is_string($attrs['haptic'] ?? null)) {
+            $this->haptic($attrs['haptic']);
+        }
+
         if (! isset($attrs['menu']) && ! isset($attrs['context-menu']) && ! isset($attrs['contextMenu'])) {
             return;
         }
