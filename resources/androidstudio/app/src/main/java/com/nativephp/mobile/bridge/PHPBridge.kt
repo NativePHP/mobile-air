@@ -13,7 +13,11 @@ import com.nativephp.mobile.security.LaravelCookieStore
 import kotlin.concurrent.withLock
 import com.nativephp.mobile.utils.NativeLog
 
-class PHPBridge(private val context: Context) {
+class PHPBridge(context: Context) {
+    // Never the Activity: native_runtime_init keeps the first bridge as a JNI
+    // global for the life of the process, which outlives any one Activity.
+    private val context: Context = context.applicationContext
+
     private var lastPostData: String? = null
     private val requestDataMap = ConcurrentHashMap<String, String>()
 
