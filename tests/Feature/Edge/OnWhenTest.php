@@ -2,7 +2,6 @@
 
 use Illuminate\Support\Facades\Event;
 use Native\Mobile\Device;
-use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\ComponentRegistry;
 use Native\Mobile\Edge\NativeComponent;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
@@ -251,7 +250,7 @@ it('publishes no frame after a miss, keeps the frame on screen usable, and draws
     // The script of the wait call of the loop, which ends on a shutdown once it is empty.
     $bridge = new ScriptedEventBridge([
         ['type' => NativeComponent::EVENT_NATIVE, 'event' => 'OrderShipped', 'payload' => ['orderId' => 7]],
-        ['type' => 0, 'callback_id' => (new CallbackRegistry)->register('increment')],
+        tapEvent('increment'),
         ['type' => NativeComponent::EVENT_NATIVE, 'event' => 'OrderShipped', 'payload' => ['orderId' => 42, 'status' => 'sent']],
         ['type' => NativeComponent::EVENT_NATIVE, 'event' => 'OrderShipped', 'payload' => ['orderId' => 7]],
         null,

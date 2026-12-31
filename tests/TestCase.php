@@ -4,6 +4,7 @@ namespace Tests;
 
 use Native\Mobile\AsyncTask;
 use Native\Mobile\Edge\ElementRegistry;
+use Native\Mobile\Edge\RenderHints;
 use Native\Mobile\NativeServiceProvider;
 use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\Lane;
@@ -37,6 +38,11 @@ abstract class TestCase extends BaseTestCase
         // app boot needs an empty, unlocked registry to register core and
         // plugin elements into.
         ElementRegistry::reset();
+
+        // The development hint keeps its counts for the whole process,
+        // and reads app.debug once, so the next test starts with no
+        // counts, and reads app.debug from its own config again.
+        RenderHints::reset();
 
         parent::tearDown();
     }

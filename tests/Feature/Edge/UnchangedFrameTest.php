@@ -1,6 +1,5 @@
 <?php
 
-use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\Elements\Column;
 use Native\Mobile\Edge\Elements\Text;
@@ -86,11 +85,6 @@ class UnchangedFrameScreen extends NativeComponent
 class UnchangedFullFrameScreen extends UnchangedFrameScreen
 {
     protected bool $forceFullFrames = true;
-}
-
-function tapEvent(string $method): array
-{
-    return ['type' => 0, 'callback_id' => (new CallbackRegistry)->register($method)];
 }
 
 function taskFinishedEvent(string $id): array
