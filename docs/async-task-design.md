@@ -114,6 +114,11 @@ the call site.
    `finished()`/`failed()` closures **do** bind to the component (they run on the
    UI thread), exactly like Camera callbacks.
 
+   Work that captures a resource, such as an open file or a connection, is
+   refused at the dispatch as well. `serialize()` writes a resource as `0`
+   without a word, so the work would fail later, in the background context.
+   The message names the variable or the argument that holds the resource.
+
 2. **Screen scoping, with an opt-out.** By default a `finished()` callback is
    **dropped if the originating screen is no longer topmost** when the result
    arrives — firing a component-bound closure against the wrong live component is
@@ -251,6 +256,105 @@ A booted context is reused across tasks. Tasks beyond the pool size queue in
 native FIFO; the native side `log()`s when a task waits so bounded concurrency
 is never silent. Ordering across tasks is not
 guaranteed — each `finished()` fires when its own task completes.
+
+---
+
+## Several tasks at once: `AsyncTask::all()`
+
+```php
+use Native\Mobile\AsyncTask;
+use Native\Mobile\Exceptions\AsyncTaskException;
+
+public function loadDashboard(): void
+{
+    $this->loading = true;
+
+    AsyncTask::all([
+        'users' => static fn () => User::count(),
+        'orders' => static fn () => Order::where('paid', false)->count(),
+    ])
+        ->finished(function (array $counts) {
+            $this->counts = $counts; // ['users' => 120, 'orders' => 3]
+            $this->loading = false;
+        })
+        ->failed(function (AsyncTaskException $e) {
+            $this->error = $e->getMessage();
+            $this->loading = false;
+        });
+}
+```
+
+`AsyncTask::all()` runs each closure as a task of its own, side by side, and tells you once.
+
+- `finished()` runs once, when every task has finished. It gets the results under the keys of the array, in the order of the array, whatever order the tasks finished in.
+- `failed()` runs once, at the first task that fails, with the `AsyncTaskException` that task would give its own `failed()`. `finished()` does not run then, and the outcomes after the failure are dropped. The tasks that have not started yet are dropped. A task that has started runs to its end, since a task cannot be stopped, and its outcome is dropped.
+- Each value must be a static closure. Anything else throws `InvalidArgumentException` at `all()`, before any task starts.
+- Each closure goes on a line of its own, here and in a single `dispatch()`, because Laravel's serializer looks a closure up by its line, and reads two closures of the same shape on one line as the first of them.
+- `->timeout($seconds)` is the deadline of each task, counted from its own dispatch. A task that passes it fails the group. `0` means no deadline.
+- As many tasks run at once as for single tasks, which the `nativephp.async.max_slots` setting says. The others wait for a free background context.
+- The work of every task is serialized before the first one starts. Work that cannot be serialized throws `InvalidArgumentException` from `start()`, or goes to `failed()` without `start()`, and no task of the group starts. The message names the key: "The async work under [orders] could not be serialized: Serialization of 'Generator' is not allowed. What the work takes along must survive serialize(). Pass it plain values, and load the rest inside the work."
+- Work that captures a resource, such as an open file or a connection, is refused the same way, and the message names the variable that holds it: "The async work under [orders] could not be serialized: The captured variable $file holds a resource, such as an open file or a connection. A resource cannot leave this PHP. Open it inside the work instead."
+- A task that native refuses at the dispatch fails the group at once, and the tasks after it never start.
+- `->start()` starts the tasks in the order of the keys. `->ids()` gives the id of each task by its key, once the group has started.
+- A group has no `shared()`.
+- An empty array runs `finished([])` at once.
+- The callbacks follow the rule of a single task. They run for the screen that started the group, and are dropped once it is no longer the live screen. A callback written in a child component sets that child's state while the child is mounted, and is dropped once it is gone. Any other closure is bound to the screen.
+- A group has no `anyScreen()` either. The group itself has the outcomes of its tasks whichever screen is up, so a `wait()` on another screen has them all.
+- The screen renders for a group once a callback of the app ran. An outcome that does not settle the group, one after its failure, and one whose screen or child has gone each leave the frame as it is, unless a component event still waits to be delivered.
+- Under `AsyncTask::fake()` the tasks run inline, in the order of the keys, and each is recorded as a dispatch. The work of each passes the checks of a real dispatch first, so the fake refuses what the app refuses, in the same words. This holds for a single `dispatch()` too.
+- What a dispatch refuses is refused at every door in the same words: at a `dispatch()`, at each closure of `all()` and for the arguments of a task class. `start()` and `wait()` throw it, and a chain that is let go of gives it to `failed()`.
+
+Without `failed()`, a failure leaves one line in the debug log: "async task group: a task failed and the group has no failed() to tell.", then the class and the first line of the message.
+
+### `->wait()`
+
+```php
+public function refresh(): void
+{
+    $this->counts = AsyncTask::all([
+        'users' => static fn () => User::count(),
+        'orders' => static fn () => Order::count(),
+    ])->wait();
+}
+```
+
+`wait()` is on a group only. It starts the tasks if they have not started, blocks the handler until each has finished or one has failed, and gives back the results under their keys. A single `dispatch()` has no `wait()`. For one task whose result a handler needs, use `all()` with one key.
+
+A group can start first and be waited for later in the same handler, with other work in between:
+
+```php
+$group = AsyncTask::all([
+    'users' => static fn () => User::count(),
+    'orders' => static fn () => Order::count(),
+]);
+$group->start();
+
+$this->totals = Totals::load();
+
+$counts = $group->wait();
+```
+
+- `finished()` or `failed()` runs inside the wait, before `wait()` returns, for the screen that started the group. This holds on another screen too, where the loop drops a callback.
+- Once `failed()` took a failure, `wait()` gives back `null`. Without `failed()`, or when the loop dropped it, the failure is thrown.
+- A group that was started on one screen can be waited for on another, and gives its results there.
+- A group whose outcome came in an earlier handler, through the loop, gives that outcome again: the results, `null` after `failed()`, or the failure thrown. Its callbacks do not run a second time. A group with some of its results in waits for the rest only.
+- A wait on a group whose `start()` threw throws the same at once. So does a second wait, after a first one that a hot reload or a shutdown stopped.
+- At the deadline of a task, `failed()` runs with the timeout, and the wait ends. The work goes on.
+- The wait itself gives up one second after the deadline of its tasks, and fails the group with the same timeout. With `timeout(0)` it waits until each task is done.
+- Only a native screen waits: in a handler, `mount()`, a `#[Poll]` method or an `#[On]` listener. In a job, an async task or a web view inside a screen, `wait()` is refused with "Only the PHP that runs the screens can wait for async tasks. A job, an async task or a web view inside a screen cannot, so leave out wait() there and let finished() take the results." Where no screen runs, it is refused with "Only a native screen can wait for async tasks. No screen is running here, so leave out wait() and let finished() take the results." A refused wait starts no task, and `failed()` gets the reason.
+- In a test of an app, the fake bridge of `Native::test()` runs no tasks. Without `AsyncTask::fake()`, `wait()` is refused there with "No async task runs on the fake bridge of a test, so wait() has nothing to wait for. Call AsyncTask::fake() in the test, and the tasks run inline." A test that scripts the events of the bridge itself sets `FakeBridge::$answersWaits`.
+- A hot reload or a shutdown ends the wait at once. No callback runs, and `wait()` throws `AsyncTaskWaitStoppedException`, an `AsyncTaskException`, with "The app is closing or reloading." The error screen leaves that exception alone, so it ends the handler, and nothing is reported or painted. The loop then acts on the reload or the shutdown, as it does without a wait, and draws no frame before that.
+- `wait()` needs no native call, so it needs no `php artisan native:install` either.
+
+**The screens wait with it.** While the handler waits, the PHP of the screens does nothing else. Taps, `#[Poll]` methods and other events are handled once the handler returns. Use `wait()` for short work, or for work that is done sooner side by side than one piece after another. For longer work, leave out `wait()` and let `finished()` take the results.
+
+**How the outcomes reach the wait.** `AsyncTaskTransport::wait($ids, $timeout)` reads the events of the screens with `nativephp_element_wait_event()`, as the loop does, and answers the outcomes of those tasks by id, in the order they came, up to the first failure. A failure is the `AsyncTaskException` that `failed()` would get. It runs no callback. The group takes what came back, keeps the results under their keys, and runs its own `finished()` or `failed()`.
+
+The wait sets every other event aside: a tap, a native event, the outcome of another task. It puts them back on the router in the order they came, and the loop takes them before it reads a new event. A later wait reads them first too, by the same rule as a new event, so an outcome that came in before the wait began is not missed. A transition to another screen keeps the native events among them for the next screen, counts the system backs and drops the taps. A hot reload or a shutdown that stopped a wait is held apart, behind those events, and a transition keeps it.
+
+Only a screen with a router can wait, since the router holds what was set aside. `NativeRouter` gives every screen of an app one. The standalone `NativeComponent::run()` has none, so `wait()` is refused there.
+
+**On the dev machine.** Under Jump, the `nativephp_element_wait_event()` stand-in turns the outcome file of each runner into an event, so the wait reads those as it reads any event.
 
 ---
 

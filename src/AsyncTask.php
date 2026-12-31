@@ -20,6 +20,10 @@ use Native\Mobile\Testing\FakeAsyncTask;
  * (default 60s, `->timeout($seconds)`) all arrive at `failed()` rather than
  * leaving the UI waiting on a result that isn't coming.
  *
+ * `AsyncTask::all([...])` runs several closures side by side, and its
+ * wait() blocks the handler until they are done, with the results.
+ * {@see PendingAsyncTaskGroup} has all the rules a group keeps.
+ *
  * Or subclass it (Job-like, but NOT a queued job — this never touches the
  * standard queue or a database):
  *
@@ -63,6 +67,20 @@ class AsyncTask
         }
 
         return PendingAsyncTask::forTask(static::class, $args);
+    }
+
+    /**
+     * Run closures side by side, each as a task of its own, and hear of them once.
+     *
+     * @see PendingAsyncTaskGroup
+     *
+     * @param  array<array-key, Closure>  $work
+     *
+     * @throws \InvalidArgumentException when a value is no closure, or a closure is not static
+     */
+    public static function all(array $work): PendingAsyncTaskGroup
+    {
+        return new PendingAsyncTaskGroup($work);
     }
 
     // ── Testing ─────────────────────────────────────

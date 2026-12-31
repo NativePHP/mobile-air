@@ -1,6 +1,5 @@
 <?php
 
-use Native\Mobile\Edge\CallbackRegistry;
 use Native\Mobile\Edge\Element;
 use Native\Mobile\Edge\Elements\Column;
 use Native\Mobile\Edge\Elements\Text;
@@ -88,16 +87,6 @@ class UnchangedFullFrameScreen extends UnchangedFrameScreen
     protected bool $forceFullFrames = true;
 }
 
-function tapEvent(string $method): array
-{
-    return ['type' => 0, 'callback_id' => (new CallbackRegistry)->register($method)];
-}
-
-function taskFinishedEvent(string $id): array
-{
-    return ['type' => NativeComponent::EVENT_NATIVE, 'event' => AsyncTaskFinished::class, 'payload' => ['id' => $id, 'result' => 'page 2']];
-}
-
 /**
  * Run the screen's loop over these events, then shut it down.
  *
@@ -138,8 +127,8 @@ it('publishes the first frame and every change, and nothing for events that chan
     $bridge = runScreenOver(new UnchangedFrameScreen, [
         null,                         // idle tick
         tapEvent('same'),                // handler runs, nothing changes
-        taskFinishedEvent('no-callback'),  // a task nobody listens for
-        taskFinishedEvent('fetch-ahead'),  // a callback that stores what isn't drawn
+        finishedEvent('no-callback', 'page 2'),  // a task nobody listens for
+        finishedEvent('fetch-ahead', 'page 2'),  // a callback that stores what isn't drawn
         tapEvent('hold'),
         tapEvent('increment'),           // the only visible change
         null,

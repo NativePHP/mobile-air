@@ -3,9 +3,12 @@
 use Laravel\SerializableClosure\SerializableClosure;
 use Native\Mobile\AsyncTask;
 use Native\Mobile\Events\Async\AsyncTaskFailed;
+use Native\Mobile\Events\Async\AsyncTaskFinished;
 use Native\Mobile\Exceptions\AsyncTaskException;
 use Native\Mobile\PendingAsyncTask;
+use Native\Mobile\Support\AsyncTaskRegistry;
 use Native\Mobile\Support\AsyncTaskRunner;
+use Native\Mobile\Support\NativeCallbacks;
 
 /**
  * A task subclass used to exercise the Job-like dispatch form.
@@ -42,6 +45,16 @@ it('rejects a non-static (bound) work closure at dispatch time', function () {
         ->toThrow(InvalidArgumentException::class);
 });
 
+it('leaves nothing registered for a task whose work cannot be serialized', function () {
+    $lines = (static fn () => yield 'row')();
+    $task = PendingAsyncTask::forClosure(static fn () => $lines)->finished(fn () => null)->failed(fn () => null);
+
+    expect(fn () => $task->start())->toThrow(InvalidArgumentException::class)
+        ->and(AsyncTaskRegistry::scope($task->getId()))->toBeNull()
+        ->and(NativeCallbacks::resolve($task->getId(), AsyncTaskFinished::class))->toBeNull()
+        ->and(NativeCallbacks::resolve($task->getId(), AsyncTaskFailed::class))->toBeNull();
+});
+
 it('accepts a static work closure', function () {
     AsyncTask::fake(); // keep auto-start on the inline path, never the bridge
 
@@ -68,6 +81,20 @@ it('runs a faked task inline and passes the result to finished()', function () {
         });
 
     expect($captured)->toBe(['answer' => 42]);
+});
+
+it('lets what finished() throws under the fake leave start(), and does not hand it to failed()', function () {
+    AsyncTask::fake();
+    $failed = false;
+
+    $pending = AsyncTask::dispatch(static fn () => 'done')
+        ->finished(fn () => throw new RuntimeException('finished() threw.'))
+        ->failed(function () use (&$failed) {
+            $failed = true;
+        });
+
+    expect(fn () => $pending->start())->toThrow(RuntimeException::class, 'finished() threw.')
+        ->and($failed)->toBeFalse();
 });
 
 it('passes an AsyncTaskException carrying the original message to failed()', function () {
@@ -194,4 +221,29 @@ it('rejects an AsyncTask subclass with no handle() at dispatch time', function (
     // developer is looking at, not as a generic ->failed() from a thread.
     expect(fn () => HandlelessTask::dispatch('x'))
         ->toThrow(InvalidArgumentException::class);
+});
+
+describe('a captured resource', function () {
+    it('finds a resource nested in what was captured, and one that was closed', function (Closure $capture) {
+        asyncBridge();
+        $options = $capture();
+
+        $pending = AsyncTask::dispatch(static fn () => $options);
+
+        expect(fn () => $pending->start())->toThrow(InvalidArgumentException::class, 'The captured variable $options holds a resource');
+    })->with([
+        'in an array' => [fn () => ['log' => ['to' => fopen('php://memory', 'r')]]],
+        'in an object' => [fn () => (object) ['stream' => fopen('php://memory', 'r')]],
+        'in an array that holds itself' => [function () {
+            $options = ['stream' => fopen('php://memory', 'r')];
+            $options['self'] = &$options;
+
+            return $options;
+        }],
+        'closed' => [function () {
+            fclose($stream = fopen('php://memory', 'r'));
+
+            return [$stream];
+        }],
+    ]);
 });

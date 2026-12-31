@@ -201,12 +201,23 @@ class NativeRouter
     protected ?Transition $deferredTransition = null;
 
     /**
-     * Native events kept from the reset in flushDeferredTransition(), for
-     * the runloop of the screen that's showing to handle next.
+     * Events that were read from native and that no loop has taken
+     * yet, oldest first, for the loop that runs next to take. A
+     * transition leaves native events here, and a wait() for
+     * async tasks puts back every event it does not take.
      *
      * @var list<array<string, mixed>>
      */
     protected array $carriedEvents = [];
+
+    /**
+     * A hot reload or a shutdown that stopped a wait() for
+     * async tasks, or null. The loop takes it after the
+     * carried events, and a transition keeps it too.
+     *
+     * @var array<string, mixed>|null
+     */
+    protected ?array $stopEvent = null;
 
     /**
      * Flush the deferred transition — resets buffers and signals the
@@ -237,19 +248,60 @@ class NativeRouter
 
         static::signalTransition($t);
 
-        $this->carriedEvents = [...$this->carriedEvents, ...static::drainEvents()['native_events']];
+        $this->drainEvents();
 
         static::resetBuffers();
     }
 
     /**
-     * The next native event kept from a transition reset, if any.
+     * The next carried event, or the one that stopped a wait(), if any.
      *
      * @return array<string, mixed>|null
      */
     public function takeCarriedEvent(): ?array
     {
-        return array_shift($this->carriedEvents);
+        $event = array_shift($this->carriedEvents);
+
+        if ($event === null) {
+            [$event, $this->stopEvent] = [$this->stopEvent, null];
+        }
+
+        return $event;
+    }
+
+    /**
+     * Put events back in front, as they are older than all still here.
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  ...$events
+     */
+    public function putBack(array ...$events): void
+    {
+        $this->carriedEvents = [...$events, ...$this->carriedEvents];
+    }
+
+    /**
+     * Hold the hot reload or the shutdown that stopped a wait().
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  $event
+     */
+    public function holdStop(array $event): void
+    {
+        $this->stopEvent = $event;
+    }
+
+    /**
+     * Whether a hot reload or a shutdown stopped a
+     * wait() and the loop has yet to act on it.
+     *
+     * @internal
+     */
+    public function isStopping(): bool
+    {
+        return $this->stopEvent !== null;
     }
 
     /**
@@ -264,11 +316,7 @@ class NativeRouter
      */
     protected function takeQueuedSystemBacks(): int
     {
-        ['native_events' => $nativeEvents, 'system_backs' => $backs] = static::drainEvents();
-
-        $this->carriedEvents = [...$this->carriedEvents, ...$nativeEvents];
-
-        return $backs;
+        return $this->drainEvents();
     }
 
     /**
@@ -279,14 +327,19 @@ class NativeRouter
      * screen dispatched it, and an #[On] listener filters on the payload, so
      * handing it to the next runloop is what a moment later would have done.
      *
-     * @return array{native_events: list<array<string, mixed>>, system_backs: int}
+     * The carried events are read first, as they are the oldest
+     * ones, so any that a wait() put back is kept or dropped
+     * by that same rule. Those that are kept are carried.
+     *
+     * @return int how many system backs there were
      */
-    protected static function drainEvents(): array
+    protected function drainEvents(): int
     {
-        $nativeEvents = [];
+        $carried = $this->carriedEvents;
+        $this->carriedEvents = [];
         $backs = 0;
 
-        while (($event = nativephp_element_wait_event(0)) !== null) {
+        while (($event = array_shift($carried) ?? nativephp_element_wait_event(0)) !== null) {
             if (($event['type'] ?? null) === NativeComponent::EVENT_SYSTEM_BACK) {
                 $backs++;
 
@@ -294,11 +347,11 @@ class NativeRouter
             }
 
             if (($event['type'] ?? null) === NativeComponent::EVENT_NATIVE) {
-                $nativeEvents[] = $event;
+                $this->carriedEvents[] = $event;
             }
         }
 
-        return ['native_events' => $nativeEvents, 'system_backs' => $backs];
+        return $backs;
     }
 
     // ── Static registry ─────────────────────────────

@@ -22,6 +22,24 @@ class AsyncTaskException extends RuntimeException
         parent::__construct($message);
     }
 
+    /**
+     * An exception made from the payload that the event of a failed
+     * task carries. The loop and a wait() both build it here, so
+     * failed() gets the same exception whichever one read it.
+     *
+     * @internal
+     *
+     * @param  array<array-key, mixed>  $payload
+     */
+    public static function fromPayload(array $payload): self
+    {
+        return new self(
+            (string) ($payload['message'] ?? 'Async task failed.'),
+            (string) ($payload['exceptionClass'] ?? 'Exception'),
+            $payload['trace'] ?? null,
+        );
+    }
+
     /** The class name of the throwable raised inside the async task. */
     public function originalClass(): string
     {
