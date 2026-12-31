@@ -2,11 +2,13 @@
 
 namespace Native\Mobile;
 
+use Illuminate\Concurrency\ConcurrencyManager;
 use Illuminate\Console\Events\CommandFinished;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Filesystem\Filesystem;
 use Illuminate\Foundation\Console\ServeCommand;
 use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Support\Defer\DeferredCallback;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
@@ -44,6 +46,7 @@ use Native\Mobile\Commands\TailCommand;
 use Native\Mobile\Commands\ValidateCommand;
 use Native\Mobile\Commands\VersionCommand;
 use Native\Mobile\Commands\WatchCommand;
+use Native\Mobile\Concurrency\AsyncTaskDriver;
 use Native\Mobile\Edge\ComponentRegistry;
 use Native\Mobile\Edge\ElementRegistry;
 use Native\Mobile\Edge\Elements;
@@ -60,6 +63,7 @@ use Native\Mobile\Plugins\Compilers\AndroidPluginCompiler;
 use Native\Mobile\Plugins\Compilers\IOSPluginCompiler;
 use Native\Mobile\Plugins\PluginDiscovery;
 use Native\Mobile\Plugins\PluginRegistry;
+use Native\Mobile\Support\AsyncTaskTransport;
 use Native\Mobile\Support\DeviceAppKey;
 use Native\Mobile\Support\Ios\PhpUrlGenerator;
 use Native\Mobile\Support\PathHelper;
@@ -141,6 +145,7 @@ class NativeServiceProvider extends PackageServiceProvider
         $this->registerPluginServices();
         $this->prepForIos();
         $this->registerJumpBridgeFallback();
+        $this->registerConcurrencyDriver();
 
         // Laravel's ServeCommand only forwards a whitelisted set of env vars to
         // its PHP built-in server children. Without this, JUMP_BRIDGE_PORT/JUMP_WS_PORT
@@ -224,6 +229,37 @@ class NativeServiceProvider extends PackageServiceProvider
         $this->app->singleton(System::class, fn () => new System);
         $this->app->singleton(Dialog::class, fn () => new Dialog);
         $this->app->singleton(File::class, fn () => new File);
+    }
+
+    /**
+     * Laravel's Concurrency on async tasks, under a name of its own. Where
+     * the app runs natively it is the default and it answers to process
+     * and fork too. A website of the app has the drivers of Laravel.
+     */
+    protected function registerConcurrencyDriver(): void
+    {
+        // Concurrency came with Laravel 11, and what its defer()
+        // returns is this class since 11.24. Before that, the
+        // driver cannot be loaded, so it isn't registered.
+        if (! class_exists(DeferredCallback::class)) {
+            return;
+        }
+
+        $names = [AsyncTaskDriver::NAME];
+
+        if ($this->runsNatively()) {
+            config(['concurrency.default' => AsyncTaskDriver::NAME]);
+
+            array_push($names, 'process', 'fork');
+        }
+
+        $this->app->extend(ConcurrencyManager::class, function (ConcurrencyManager $manager) use ($names) {
+            foreach ($names as $name) {
+                $manager->extend($name, fn () => new AsyncTaskDriver);
+            }
+
+            return $manager;
+        });
     }
 
     protected function registerPluginServices(): void
@@ -479,10 +515,15 @@ class NativeServiceProvider extends PackageServiceProvider
      */
     protected function shouldLoadMobileRoutes(): bool
     {
-        return (bool) config('nativephp-internal.running')
+        return $this->runsNatively()
             || $this->app->runningUnitTests()
-            || getenv('JUMP_BRIDGE_PORT') !== false
             || ($this->app->runningInConsole() && str_starts_with($_SERVER['argv'][1] ?? '', 'native:'));
+    }
+
+    /** Whether the screens of this app run here, on a device or for one that is in a Jump session. */
+    protected function runsNatively(): bool
+    {
+        return config('nativephp-internal.running') || AsyncTaskTransport::isJump();
     }
 
     protected function registerBladeDirectives(): void
